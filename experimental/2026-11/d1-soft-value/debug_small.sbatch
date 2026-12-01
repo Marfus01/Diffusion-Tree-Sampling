@@ -36,7 +36,7 @@ Q=$RUN/imagenet
 python -B debug_checks.py --model imagenet256 --ckpt $M/openai_imagenet.pt --tfg $TFG --steps 100 --batch 2
 python -B generate.py --mode base $I --n 16 --batch 16 --seed 1 --out $Q
 python -B generate.py --mode lidar $I --n 8 --batch 8 --seed 1 --target 111 --base-pool $Q/base_s1_shard0.pt --out $Q
-python -B generate.py --mode traj $I --n 4 --batch 4 --grad-batch 2 --seed 3 --out $Q
+python -B generate.py --mode traj $I --n 4 --batch 4 --grad-batch 2 --band-abar 0.005,0.01,0.03,0.1 --seed 3 --out $Q
 python -B eval_offline.py $I --traj $Q/traj_s3_shard0.pt --base $Q/base_s1_shard0.pt --target 111 \
   --parts beta,boot,plugin,mc --batch 4 --grad-batch 2 --n-boot 4 --out $Q/eval_c111_base.pt
 python -B eval_offline.py $I --traj $Q/traj_s3_shard0.pt --base $Q/base_s1_shard0.pt --tilt $Q/lidar_c111_s1_shard0.pt \

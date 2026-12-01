@@ -48,7 +48,7 @@ def main():
     ap.add_argument('--base-pool', nargs='*', default=[], help='base shards guiding the lidar mode')
     ap.add_argument('--target', type=int, default=None)
     ap.add_argument('--lam', type=float, default=1.0)
-    ap.add_argument('--band-abar', default='0.05,0.2,0.5')
+    ap.add_argument('--band-abar', default='0.01,0.02,0.05,0.1,0.2,0.5')
     args = ap.parse_args()
     use_tf32()
     out = Path(args.out)

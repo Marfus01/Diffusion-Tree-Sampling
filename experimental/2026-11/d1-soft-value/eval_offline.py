@@ -251,8 +251,10 @@ def bootstrap_beta(x, abar, pools, zb, lrb, n_boot, seed, dev):
         logits = est.kernel_logits(x, z, abar, pools.z_sq)
     zs, zz = [], []
     for _ in range(n_boot):
-        cnt = torch.cat([torch.bincount(torch.randint(0, n0, (n0,), generator=g, device=dev), minlength=n0),
-                         torch.bincount(torch.randint(0, n - n0, (n - n0,), generator=g, device=dev), minlength=n - n0)])
+        cnt = torch.bincount(torch.randint(0, n0, (n0,), generator=g, device=dev), minlength=n0)
+        if n > n0:
+            cnt = torch.cat([cnt, torch.bincount(torch.randint(0, n - n0, (n - n0,), generator=g, device=dev),
+                                                 minlength=n - n0)])
         lc = torch.log(cnt.to(logits.dtype))
         if pools is None:
             lp = lc

@@ -49,7 +49,9 @@ def main():
     except ImportError as e:
         print(json.dumps({'check': 'tfg_step', 'skipped': repr(e)}))
 
-    # S_x(y) = J_mu^T (y - mu) / sigma^2 against a central difference of log N(y; mu(x), sigma^2 I)
+    # S_x(y) = J_mu^T (y - mu) / sigma^2: <S, u> against <(y - mu) / sigma^2, (mu(x + hu) - mu(x - hu)) / 2h>,
+    # the directional derivative of log N(y; mu(x), sigma^2 I); contracted in float64, since summing
+    # the d/2-sized log density in float32 loses the difference
     y = ours
     xr = x.detach().requires_grad_(True)
     mu_r, _, _ = diff.mean(xr, i)
@@ -57,11 +59,11 @@ def main():
     u = torch.randn(x.shape, generator=g, device='cuda')
     u /= u.flatten(1).norm(dim=1).view(-1, 1, 1, 1)
 
-    def logq(xx):
-        with torch.no_grad():
-            return -((y - diff.mean(xx, i)[0]) ** 2).flatten(1).sum(1) / (2 * diff.sigma(i) ** 2)
+    r = ((y - mu) / diff.sigma(i) ** 2).double()
     for h in (1e-2, 1e-3):
-        fd = (logq(x + h * u) - logq(x - h * u)) / (2 * h)
+        with torch.no_grad():
+            jvp = (diff.mean(x + h * u, i)[0] - diff.mean(x - h * u, i)[0]).double() / (2 * h)
+        fd = (r * jvp).flatten(1).sum(1)
         an = (S * u).flatten(1).sum(1)
         print(json.dumps({'check': 'S_vs_finite_difference', 'h': h, 'analytic': an.tolist(), 'fd': fd.tolist()}))
 

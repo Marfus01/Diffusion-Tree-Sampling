@@ -2,9 +2,11 @@
 
 Trajectories with even index form the calibration split, odd the test split. Per band b and
 configuration k the per-trajectory loss term is l_k = R (a_k - 2 b_k) (zero configuration: 0).
-  - delta_b = 0.05 (L(0) - L(A–b)) on the calibration split; delta = mean over bands.
-  - Main endpoint D_{k,l}: per trajectory the equal-weight band average of l_k - l_l, mean and 95%
-    interval on the test split (the trajectory is the cluster). pass: upper < -delta;
+  - Main bands: the bands whose median ESS of the base-pool kernel weights (class-independent) on
+    the calibration split is at least ESS_MIN; the pool estimators carry no signal where it is ~1.
+  - delta_b = 0.05 |L(0) - L(A–b)| on the calibration split; delta = mean over the main bands.
+  - Main endpoint D_{k,l}: per trajectory the equal-weight average of l_k - l_l over the main bands,
+    mean and 95% interval on the test split (the trajectory is the cluster). pass: upper < -delta;
     insufficient: interval contains -delta; fail: lower > -delta. Gates are judged at c = 1.
   - c* = E[R b] / E[R a] and min_c L - L(c=1) on the calibration split, reported only.
 Usage: python analyze.py --eval <eval .pt> ... [--base <base shards> for 1 + chi^2] --out <dir>
@@ -18,6 +20,7 @@ import torch
 
 GATES = [('bar_mixture', 'lidar'), ('bar_mixture', 'concatenated'), ('bar_mixture', 'weighted_average')]
 Z95 = 1.959964
+ESS_MIN = 5.0
 
 
 def interval(v):
@@ -49,8 +52,10 @@ def analyze(ev):
     deltas = []
     for b in bands:
         rb = {'abar': b['abar'], 'step': b['step']}
-        delta_b = 0.05 * (0.0 - loss(b, 'lidar')[cal].mean())
-        deltas.append(delta_b)
+        delta_b = 0.05 * abs(loss(b, 'lidar')[cal].mean())
+        rb['main'] = bool(np.median(b['ess_lidar'].numpy()[cal]) >= ESS_MIN)
+        if rb['main']:
+            deltas.append(delta_b)
         rb['delta'] = float(delta_b)
         rb['loss_test'] = {k: interval(loss(b, k)[test]) for k in ['zero'] + configs}
         A = {k: float((R * b[f'a_{k}'].numpy())[cal].mean()) for k in configs}
@@ -84,11 +89,17 @@ def analyze(ev):
         rb['bellman'] = {k: interval((loss(b, k) - loss(b, k.split('_bellman')[0].replace('bar', 'bar_mixture')))[test])
                          for k in configs if '_bellman_m' in k}
         res['bands'].append(rb)
+    main = [b for b, rb in zip(bands, res['bands']) if rb['main']]
+    res['main_bands'] = [b['abar'] for b in main]
+    if not main:                                   # report every band; the gates are then not defined
+        res['gates'] = {}
+        res['delta'] = None
+        return res
     delta = float(np.mean(deltas))
     res['delta'] = delta
 
     def band_avg_diff(k, l):
-        return np.mean([loss(b, k) - loss(b, l) for b in bands], 0)
+        return np.mean([loss(b, k) - loss(b, l) for b in main], 0)
     res['gates'] = {}
     for k, l in GATES + [('bar_mixture', 'zero'), ('lidar', 'zero'), ('bar_mixture', 'plug_in'),
                          ('bar_mixture', 'mc_proxy'), ('bar_mixture', 'tilt_mirror')]:
@@ -123,7 +134,8 @@ def main():
     for name, r in res.items():
         if not isinstance(r, dict):
             continue
-        lines += [f'## {name}（T={r["T"]}，δ={r["delta"]:.4g}）', '', '| 比较 | 均值 | 95% 区间 | 判定 |', '|---|---|---|---|']
+        lines += [f'## {name}（T={r["T"]}，主终点噪声档 ᾱ={r["main_bands"]}，δ={r["delta"]}）', '',
+                  '| 比较 | 均值 | 95% 区间 | 判定 |', '|---|---|---|---|']
         lines += [f'| {k}{"" if g["gated"] else "（不设门槛）"} | {g["mean"]:.4g} | [{g["lo"]:.4g}, {g["hi"]:.4g}] | {g["verdict"]} |'
                   for k, g in r['gates'].items()]
         lines += ['', '| ᾱ | δ_b | ESS 中位数（A–b / 混池） | c*（A–b / 混池） |', '|---|---|---|---|']
