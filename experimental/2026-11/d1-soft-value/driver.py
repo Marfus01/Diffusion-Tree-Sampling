@@ -5,6 +5,7 @@ queued + running tasks leave room under the per-user submit limit (MaxSubmitJobs
 with the user's other projects). Failed tasks of a phase are resubmitted once; a phase that fails
 again blocks its dependents. State goes to <root>/driver_state.json, events to <root>/driver.log.
 
+Restarting on an existing root resumes from driver_state.json.
 Usage (from this directory): setsid nohup python -B driver.py <root> > <root>/driver.out 2>&1 &
 """
 import json
@@ -53,7 +54,10 @@ def main():
     def say(msg):
         log.write(f'{time.strftime("%F %T")} {msg}\n')
     st = {p: {'status': 'wait', 'jobs': [], 'tries': 0, 'n': None} for p, _, _ in PHASES}
-    say(f'start, commit {sh("git", "rev-parse", "HEAD").strip()}, limit {LIMIT}')
+    if (root / 'driver_state.json').exists():                    # restart: continue from the saved state
+        st.update(json.loads((root / 'driver_state.json').read_text()))
+    say(f'start, commit {sh("git", "rev-parse", "HEAD").strip()}, limit {LIMIT}, '
+        f'resumed {[p for p, s in st.items() if s["status"] != "wait"]}')
     while True:
         for p, deps, tlim in PHASES:
             s = st[p]
