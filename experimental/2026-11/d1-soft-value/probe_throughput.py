@@ -47,7 +47,8 @@ def precision_ctx(name):
     return lambda: torch.autocast('cuda', enabled=False)
 
 
-def probe_model(tag, eps_fn, classifier_logp, shape, batches, precisions, abar=0.5, iters=5):
+def probe_model(tag, eps_fn, classifier_logp, shape, batches, precisions, grad=True, abar=0.5, iters=5):
+    """grad=False measures forwards only."""
     rows = []
     t = 500
     for prec in precisions:
@@ -76,7 +77,7 @@ def probe_model(tag, eps_fn, classifier_logp, shape, batches, precisions, abar=0
                 torch.autograd.grad(lp.float().sum(), xr)
 
             row = {'model': tag, 'precision': prec, 'batch': b}
-            for name, fn in (('forward', fwd), ('vjp', vjp), ('plug_in', plug_in)):
+            for name, fn in (('forward', fwd), ('vjp', vjp), ('plug_in', plug_in))[:3 if grad else 1]:
                 try:
                     s, mem = timed(fn, iters)
                     row[f'{name}_per_s'] = b / s
@@ -158,18 +159,24 @@ def main():
     ap.add_argument('--tfg', required=True)
     ap.add_argument('--imagenet-ckpt', required=True)
     ap.add_argument('--cifar-clf', required=True, help='pytorch_model.bin of edadaltocg/resnet18_cifar10')
+    ap.add_argument('--models', default='cifar10,imagenet256')
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     res = {'device': torch.cuda.get_device_name(0), 'torch': torch.__version__, 'rows': []}
-    eps_fn, logp = cifar(args.cifar_clf)
-    res['rows'] += probe_model('cifar10', eps_fn, logp, (3, 32, 32), [256, 1024], ['tf32', 'fp16'])
-    res['rows'] += probe_pools('cifar10', 3072, 10000, 256)
-    del eps_fn, logp
-    torch.cuda.empty_cache()
-    eps_fn, logp = imagenet(args.tfg, args.imagenet_ckpt)
-    res['rows'] += probe_model('imagenet256', eps_fn, logp, (3, 256, 256), [16, 32, 64], ['fp32', 'tf32', 'fp16'])
-    res['rows'] += probe_pools('imagenet256', 196608, 4096, 64)
+    if 'cifar10' in args.models:
+        eps_fn, logp = cifar(args.cifar_clf)
+        res['rows'] += probe_model('cifar10', eps_fn, logp, (3, 32, 32), [256, 1024], ['tf32', 'fp16'])
+        res['rows'] += probe_pools('cifar10', 3072, 10000, 256)
+        del eps_fn, logp
+        torch.cuda.empty_cache()
+    if 'imagenet256' in args.models:
+        # Backward through the 256x256 U-Net does not fit batch 16 in 80 GB; TFG's checkpointed
+        # attention recomputes outside autocast, so fp16 is measured for forwards only.
+        eps_fn, logp = imagenet(args.tfg, args.imagenet_ckpt)
+        res['rows'] += probe_model('imagenet256', eps_fn, logp, (3, 256, 256), [32, 64], ['tf32', 'fp16'], grad=False)
+        res['rows'] += probe_model('imagenet256', eps_fn, logp, (3, 256, 256), [2, 4, 8], ['tf32'])
+        res['rows'] += probe_pools('imagenet256', 196608, 4096, 64)
     (out / 'probe.json').write_text(json.dumps(res, indent=1))
 
 
