@@ -143,6 +143,20 @@ def estimate_all(x, pools: Pools, abar, log_z=None):
     return g, {'w': w_m, 'w_star': ws_m, 'ess_mix': ess(w_m), 'ess_mix_star': ess(ws_m), 'kappa': kappa}
 
 
+def estimate_core(x, pools: Pools, abar, log_z=None):
+    """BAR mixture and A–b with their log M_hat (up to a constant shared by all queries at this abar),
+    from one kernel-logit matrix: {'g_mix', 'g_lidar', 'log_m_mix', 'log_m_lidar', 'w', 'w_star'}.
+    M_hat = sum_j u_j R_j / sum_j u_j (大纲 §6), and g_hat = grad log M_hat exactly."""
+    logits = kernel_logits(x, pools.z, abar, pools.z_sq)
+    b, z, log_r = pools.base, pools.z, pools.log_r
+    lm = logits + pools.balance_log_prior(log_z)
+    g_mix, w, w_star = same_pool(lm, log_r, z, abar)
+    g_a, _, _ = same_pool(logits[:, b], log_r[b], z[b], abar)
+    return {'g_mix': g_mix, 'g_lidar': g_a, 'w': w, 'w_star': w_star,
+            'log_m_mix': torch.logsumexp(lm + log_r, -1) - torch.logsumexp(lm, -1),
+            'log_m_lidar': torch.logsumexp(logits[:, b] + log_r[b], -1) - torch.logsumexp(logits[:, b], -1)}
+
+
 def model_score_blend(x0_hat, w, w_star, z, abar, beta):
     """Control-variate form of 推导文档 02「让两项误差相关的做法」第 4 条:
     c_t [(zbar* - x0_hat) - beta (zbar - x0_hat)]; beta = 1 is the pool estimator, beta = 0
