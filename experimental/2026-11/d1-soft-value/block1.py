@@ -51,7 +51,7 @@ CONFIG = {
     'grid_per_dim': {1: 4001, 2: 241},
     'gates': {
         'zero_max_abs': 0.0,
-        # n * MSE at the largest n against the linearised variance: |ratio - 1| <= 3 rel. SE + slack
+        # n * MSE at the largest n against the linearised variance: |ratio - 1| <= 3 SE(ratio) + slack
         'rate_abar': [0.1, 0.5], 'rate_ratio_se': 3.0, 'rate_ratio_slack': 0.05,
         'mismatch_rel_err': 0.2, 'mismatch_rel_err_smallest': 0.1, 'mismatch_convergence_ratio': [2.0, 5.0],
         'loss_abs_z': 3.0,
@@ -214,7 +214,7 @@ def section_rate(problems, levels, rng, reps):
                 ratio = sub[-1][f'mse_{k}'] / sub[-1][f'pred_{k}']
                 rel_se = sub[-1][f'mse_se_{k}'] / sub[-1][f'mse_{k}']
                 gated = lv['target'] in gates['rate_abar']
-                passed = abs(ratio - 1) <= gates['rate_ratio_se'] * rel_se + gates['rate_ratio_slack']
+                passed = abs(ratio - 1) <= gates['rate_ratio_se'] * rel_se * ratio + gates['rate_ratio_slack']
                 if gated:
                     ok &= passed
                 summary.append({'problem': name, 'abar': lv['abar'], 'estimator': k,
