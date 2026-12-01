@@ -40,6 +40,7 @@ def main():
         from methods.base import BaseGuidance
         dummy = SimpleNamespace(args=SimpleNamespace(clip_x0=True, clip_sample_range=1.0),
                                 noise_fn=lambda v, s, **kw: v + s * z)
+        dummy._predict_x_prev_from_eps = lambda *a, **k: BaseGuidance._predict_x_prev_from_eps(dummy, *a, **k)
         a, ap_ = torch.tensor(diff.abar[i], dtype=torch.float64), torch.tensor(diff.abar_prev[i], dtype=torch.float64)
         x0 = BaseGuidance._predict_x0(dummy, x, eps, a)
         theirs = BaseGuidance._predict_x_prev_from_zero(dummy, x, x0, a, ap_, 1.0, torch.tensor(diff.ts[i]))
