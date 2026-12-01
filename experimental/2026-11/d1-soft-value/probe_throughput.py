@@ -136,7 +136,9 @@ def imagenet(tfg, ckpt):
                         num_heads_upsample=-1, num_head_channels=64, attention_resolutions='32,16,8',
                         resblock_updown=True, learn_sigma=True)
     unet.load_state_dict(torch.load(ckpt, map_location='cpu'))
-    unet = unet.cuda().eval().requires_grad_(False)
+    # parameters stay trainable: the attention blocks always checkpoint, and the checkpoint's
+    # backward differentiates with respect to them (as in TFG's own guidance gradients)
+    unet = unet.cuda().eval()
     vit = ViTForImageClassification.from_pretrained('google/vit-base-patch16-224').cuda().eval().requires_grad_(False)
     mean = torch.tensor([0.5, 0.5, 0.5], device='cuda')[:, None, None]
     std = torch.tensor([0.5, 0.5, 0.5], device='cuda')[:, None, None]
