@@ -12,11 +12,10 @@ D=$HOME/run/dts
 export HF_HOME=$D/scratch/.cache/huggingface HF_HUB_OFFLINE=1 TORCH_HOME=$D/scratch/.cache/torch
 TFG=$D/third_party/Training-Free-Guidance
 M=$D/scratch/d1/models
-C="--model cifar10 --ckpt $M/openai_cifar10.pt --tfg $TFG --steps 50 --clf-kind tfg_resnet --clf-path $M/resnet_cifar10.pt"
+C="--model cifar10 --ckpt $M/openai_cifar10.pt --tfg $TFG --steps 50 --clf-kind edadaltocg --clf-path $D/scratch/classifiers/edadaltocg_resnet18_cifar10/pytorch_model.bin"
 I="--model imagenet256 --ckpt $M/openai_imagenet.pt --tfg $TFG --steps 100 --clf-kind google/vit-base-patch16-224"
 P=$RUN/cifar
 set -x
-python -B debug_checks.py --model cifar10 --ckpt $M/openai_cifar10.pt --tfg $TFG --steps 50
 python -B generate.py --mode base $C --n 512 --batch 256 --seed 1 --out $P
 python -B generate.py --mode base $C --n 256 --batch 256 --seed 2 --out $P
 python -B generate.py --mode lidar $C --n 256 --batch 128 --seed 1 --target 3 --base-pool $P/base_s1_shard0.pt --out $P

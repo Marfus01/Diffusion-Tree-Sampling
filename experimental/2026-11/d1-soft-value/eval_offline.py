@@ -202,14 +202,16 @@ def plug_in(diff, clf, x, i, target, lam, shape):
 
 
 def child_vjps(diff, clf, pools, x, i, abar_next, sig, args, do_mc, bell_m, m, gen, shape):
-    """MC proxy and Bellman gradients at parents x, all as J_mu^T v from one graph of mu(x).
+    """MC proxy and Bellman gradients at parents x, all as J_mu^T v.
 
     Children Y_i = mu(x) + sigma eps_i. MC: v = sum_i a_i (Y_i - mu) / sigma^2 with
     a ∝ R(x0c_{next}(Y_i)) over the first mc_m children. Bellman (大纲 §6): v = sum_i a_i h(Y_i) with
-    a ∝ M_hat_{next}(Y_i), h = g_hat_{next}(Y_i), for the BAR mixture and A–b, nested m."""
-    xr = x.detach().view(-1, *shape).requires_grad_(True)
-    mu, _, _ = diff.mean(xr, i)
-    mu_f = mu.detach().flatten(1)
+    a ∝ M_hat_{next}(Y_i), h = g_hat_{next}(Y_i), for the BAR mixture and A–b, nested m.
+    The K vectors share one backward pass through K stacked copies of the parents: TFG's
+    checkpointed attention frees its inputs after a backward pass, so one graph cannot be reused."""
+    x_img = x.detach().view(-1, *shape)
+    with torch.no_grad():
+        mu_f = diff.mean(x_img, i)[0].flatten(1)
     n, d = mu_f.shape
     Y = mu_f[:, None] + sig * torch.randn((n, m, d), generator=gen, device=mu_f.device)
     vs = {}
@@ -230,10 +232,10 @@ def child_vjps(diff, clf, pools, x, i, abar_next, sig, args, do_mc, bell_m, m, g
                 a = torch.softmax(logF[:, :mm], -1)
                 vs[f'{name}_bellman_m{mm}'] = (a[..., None] * h[:, :mm]).sum(1)
     keys = list(vs)
-    out = {}
-    for idx, k in enumerate(keys):
-        out[k] = torch.autograd.grad(mu, xr, vs[k].view_as(mu), retain_graph=idx < len(keys) - 1)[0].flatten(1)
-    return out
+    xr = x_img.repeat(len(keys), 1, 1, 1).requires_grad_(True)
+    mu, _, _ = diff.mean(xr, i)
+    G = torch.autograd.grad(mu, xr, torch.cat([vs[k].view_as(x_img) for k in keys]))[0].flatten(1)
+    return dict(zip(keys, G.split(n)))
 
 
 def bootstrap_beta(x, abar, pools, zb, lrb, n_boot, seed, dev):

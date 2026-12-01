@@ -24,7 +24,7 @@ D = '$HOME/run/dts'
 M = f'{D}/scratch/d1/models'
 TFG = f'{D}/third_party/Training-Free-Guidance'
 L2 = (f'--model cifar10 --ckpt {M}/openai_cifar10.pt --tfg {TFG} --steps 50 '
-      f'--clf-kind tfg_resnet --clf-path {M}/resnet_cifar10.pt')
+      f'--clf-kind edadaltocg --clf-path {D}/scratch/classifiers/edadaltocg_resnet18_cifar10/pytorch_model.bin')
 L3 = (f'--model imagenet256 --ckpt {M}/openai_imagenet.pt --tfg {TFG} --steps 100 '
       f'--clf-kind google/vit-base-patch16-224 --preprocess unit')
 L3_CLASSES = [111, 130, 207, 222, 333, 444]
