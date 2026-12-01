@@ -12,7 +12,7 @@ Phases and their dependencies (submit_chain.bash submits all of them at once wit
   l2-gen2       LiDAR-guided tilt pools, 2 classes x 3 replicates       (classes chosen at its start)
   l2-eval       offline evaluation, 2 classes x (3 replicates + resampled tilt pool)
   l2-analyze    analyze.py over l2-eval; writes l2/analysis/
-  l2-down       block 7 samples, 5 configurations x 2 classes            (after l2-gen2)
+  l2-down       block 7 samples, 6 configurations x 2 classes            (after l2-analyze; no-ops unless l2 passes)
   l2-down-eval  their downstream metrics
   l3-gen1       ImageNet base pool and trajectories
   l3-eval1      A–b, ESS and beta terms for the 6 classes; chooses the 2 classes; analyze.py
@@ -37,18 +37,18 @@ L3 = (f'--model imagenet256 --ckpt {M}/openai_imagenet.pt --tfg {TFG} --steps 10
 BANDS2, BANDS3 = '0.01,0.02,0.05,0.1,0.2,0.5', '0.0001,0.0005,0.002,0.01,0.05'
 L3_CLASSES = [111, 130, 207, 222, 333, 444]
 REPS = [0, 1, 2]
-BASE_SEED, SIR_SEED, TRAJ_SEED = 101, 201, 301
+BASE_SEED, SIR_SEED, TRAJ_SEED, TILT_SEED = 101, 201, 301, 401     # distinct seeds: independent random streams
 N_SIR_SHARDS, T2_SHARDS, N3_SHARDS, N3_TILT_SHARDS = 5, 4, 8, 4
 SMALL = os.environ.get('D1_SMALL') == '1'
 S = dict(n2=256, traj2=32, down=64, base3=4, traj3=2, tilt3=4, b3=4, g3=2, boot=4, lpips=200) if SMALL else \
     dict(n2=10_000, traj2=2048, down=2560, base3=512, traj3=128, tilt3=512, b3=64, g3=8, boot=32, lpips=2000)
-COUNTS = {'l2-gen1': 4, 'l2-gen2': 6, 'l2-eval': 8, 'l2-analyze': 1, 'l2-down': 10, 'l2-down-eval': 1,
+DOWN_CONFIGS = ('zero', 'lidar', 'concatenated', 'bar_mixture', 'weighted_average', 'plug_in')
+COUNTS = {'l2-gen1': 4, 'l2-gen2': 6, 'l2-eval': 8, 'l2-analyze': 1, 'l2-down': 6, 'l2-down-eval': 1,
           'l3-gen1': N3_SHARDS, 'l3-eval1': 1, 'l3-gen2': 2 * N3_TILT_SHARDS, 'l3-eval2': 2, 'l3-analyze2': 1}
-# gates of the conditional level-3 step (EXPERIMENT_PLAN 运行顺序 第 4、7 条), fixed before the run:
-# l2 passes when, for each class, all three main gates pass in at least 2 of the 3 LiDAR replicates;
-# some ImageNet band must have a median base-kernel ESS of at least L3_ESS_MIN.
+# gates fixed before the run (EXPERIMENT_PLAN 运行顺序 第 4、6、7 条): level 2 passes when all three main
+# gates pass in every LiDAR replicate of both classes; blocks 7 and the second level-3 step run only
+# then, and the latter also needs a level-3 main band (calibration-split base-kernel ESS >= analyze.ESS_MIN).
 L2_MAIN_GATES = ['bar_mixture - lidar', 'bar_mixture - concatenated', 'bar_mixture - weighted_average']
-L3_ESS_MIN = 2.0
 
 
 def py(script, args):
@@ -59,20 +59,23 @@ def classes(root, level):
     return json.loads((Path(root) / f'classes_{level}.json').read_text())['classes']
 
 
+def gate_l2(root):
+    """(passes, per-replicate verdicts) of level 2."""
+    a2 = json.loads((Path(root) / 'l2/analysis/analysis.json').read_text())
+    verdicts = {f'c{c}_r{r}': {g: a2.get(f'eval_c{c}_lidar_r{r}', {}).get('gates', {}).get(g, {}).get('verdict')
+                               for g in L2_MAIN_GATES} for c in classes(root, 'l2') for r in REPS}
+    return all(v == 'pass' for d in verdicts.values() for v in d.values()), verdicts
+
+
 def gate_l3(root):
     """(open, reasons) for the second level-3 step; written to gate_l3.json."""
-    a2 = json.loads((Path(root) / 'l2/analysis/analysis.json').read_text())
-    reasons, ok2 = {}, True
-    for c in classes(root, 'l2'):
-        n_pass = sum(all(a2.get(f'eval_c{c}_lidar_r{r}', {}).get('gates', {}).get(g, {}).get('verdict') == 'pass'
-                         for g in L2_MAIN_GATES) for r in REPS)
-        reasons[f'l2_class_{c}_replicates_passing'] = n_pass
-        ok2 &= n_pass >= 2
+    ok2, verdicts = gate_l2(root)
+    reasons = {'l2_verdicts': verdicts}
     a3 = json.loads((Path(root) / 'l3/analysis1/analysis.json').read_text())
     first = next(v for k, v in a3.items() if k.startswith('eval_c'))
-    ess = {b['abar']: b.get('ess_lidar_median', 0.0) for b in first['bands']}
-    reasons['l3_ess_median_by_abar'] = ess
-    ok3 = max(ess.values()) >= L3_ESS_MIN
+    reasons['l3_main_bands'] = first['main_bands']
+    reasons['l3_ess_median_by_abar'] = {b['abar']: b.get('ess_lidar_median') for b in first['bands']}
+    ok3 = len(first['main_bands']) > 0
     forced = os.environ.get('D1_FORCE_GATE') == '1'          # rehearsal only: exercise the open path
     res = {'open': bool((ok2 and ok3) or forced), 'forced': forced, 'l2_passes': bool(ok2), 'l3_ess_ok': bool(ok3), **reasons}
     (Path(root) / 'gate_l3.json').write_text(json.dumps(res, indent=1))
@@ -82,7 +85,7 @@ def gate_l3(root):
 def tasks(root, phase):
     l2, l3 = f'{root}/l2', f'{root}/l3'
     base2 = lambda r: f'{l2}/base_s{BASE_SEED + r}_shard0.pt'
-    lidar2 = lambda c, r: f'{l2}/lidar_c{c}_s{BASE_SEED + r}_shard0.pt'
+    lidar2 = lambda c, r: f'{l2}/lidar_c{c}_s{TILT_SEED + r}_shard0.pt'
     traj2 = ' '.join(f'{l2}/traj_s{TRAJ_SEED}_shard{k}.pt' for k in range(T2_SHARDS))
     base3 = ' '.join(f'{l3}/base_s{BASE_SEED}_shard{k}.pt' for k in range(N3_SHARDS))
     traj3 = ' '.join(f'{l3}/traj_s{TRAJ_SEED}_shard{k}.pt' for k in range(N3_SHARDS))
@@ -94,7 +97,7 @@ def tasks(root, phase):
                     f'--seed {TRAJ_SEED} --shard {k} --out {l2}') for k in range(T2_SHARDS)]
         return [cmds[k::4] for k in range(4)]
     if phase == 'l2-gen2':
-        return [[py('generate.py', f'--mode lidar {L2} --n {S["n2"]} --batch 1000 --seed {BASE_SEED + r} --target {c} '
+        return [[py('generate.py', f'--mode lidar {L2} --n {S["n2"]} --batch 1000 --seed {TILT_SEED + r} --target {c} '
                     f'--base-pool {base2(r)} --out {l2}')] for c in classes(root, 'l2') for r in REPS]
     if phase == 'l2-eval':
         sir = ' '.join(f'{l2}/base_s{SIR_SEED}_shard{k}.pt' for k in range(N_SIR_SHARDS))
@@ -112,10 +115,13 @@ def tasks(root, phase):
         return res
     if phase == 'l2-analyze':
         return [[py('analyze.py', f'--eval {l2}/eval_c*.pt --base {base2(0)} --out {l2}/analysis')]]
+    if phase in ('l2-down', 'l2-down-eval') and not gate_l2(root)[0] and os.environ.get('D1_FORCE_GATE') != '1':
+        return [['echo "level 2 did not pass, block 7 skipped; see l2/analysis"']] * COUNTS[phase]
     if phase == 'l2-down':
-        return [[py('downstream.py', f'sample {L2} --config {cfg} --base {base2(0)} --tilt {lidar2(c, 0)} --target {c} '
-                    f'--n {S["down"]} --batch 512 --grad-batch 256 --out {l2}/samples')]
-                for c in classes(root, 'l2') for cfg in ('zero', 'lidar', 'bar_mixture', 'weighted_average', 'plug_in')]
+        cmds = [py('downstream.py', f'sample {L2} --config {cfg} --base {base2(0)} --tilt {lidar2(c, 0)} --target {c} '
+                   f'--n {S["down"]} --batch 512 --grad-batch 256 --out {l2}/samples')
+                for c in classes(root, 'l2') for cfg in DOWN_CONFIGS]
+        return [cmds[k::6] for k in range(6)]
     if phase == 'l2-down-eval':
         return [[py('downstream.py', f'eval --samples {l2}/samples/*.pt --data-path {D}/data/torchvision '
                     f'--lpips-pairs {S["lpips"]} --out {l2}/downstream.json')]]
@@ -128,19 +134,19 @@ def tasks(root, phase):
         return [[py('eval_offline.py', f'{L3} --traj {traj3} --base {base3} --target {c} --parts beta '
                     f'--batch {S["b3"]} --grad-batch {S["g3"]} --out {l3}/eval_c{c}_base.pt') for c in L3_CLASSES]
                 + [f'python -B plan.py --root {root} --choose-classes l3',
-                   py('analyze.py', f'--eval {l3}/eval_c*_base.pt --base {base3} --out {l3}/analysis1')]]
+                   py('analyze.py', f'--eval {l3}/eval_c*_base.pt --base {base3} --level l3 --out {l3}/analysis1')]]
     if phase in ('l3-gen2', 'l3-eval2', 'l3-analyze2'):
         if not gate_l3(root):
             return [['echo "gate_l3 closed, see gate_l3.json"']] * COUNTS[phase]
         if phase == 'l3-gen2':
-            return [[py('generate.py', f'--mode lidar {L3} --n {S["tilt3"]} --batch {S["b3"]} --seed {BASE_SEED} --shard {k} '
+            return [[py('generate.py', f'--mode lidar {L3} --n {S["tilt3"]} --batch {S["b3"]} --seed {TILT_SEED} --shard {k} '
                         f'--target {c} --base-pool {base3} --out {l3}')] for c in classes(root, 'l3') for k in range(N3_TILT_SHARDS)]
         if phase == 'l3-eval2':
             return [[py('eval_offline.py', f'{L3} --traj {traj3} --base {base3} --tilt '
-                        + ' '.join(f'{l3}/lidar_c{c}_s{BASE_SEED}_shard{k}.pt' for k in range(N3_TILT_SHARDS))
+                        + ' '.join(f'{l3}/lidar_c{c}_s{TILT_SEED}_shard{k}.pt' for k in range(N3_TILT_SHARDS))
                         + f' --target {c} --parts pools,beta,plugin --batch {S["b3"]} --grad-batch {S["g3"]} '
                         f'--out {l3}/eval_c{c}_lidar.pt')] for c in classes(root, 'l3')]
-        return [[py('analyze.py', f'--eval {l3}/eval_c*_lidar.pt --out {l3}/analysis2')]]
+        return [[py('analyze.py', f'--eval {l3}/eval_c*_lidar.pt --level l3 --out {l3}/analysis2')]]
     raise ValueError(phase)
 
 

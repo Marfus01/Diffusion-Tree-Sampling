@@ -135,7 +135,15 @@ def main():
         def put(key, val):
             rec.setdefault(key, []).append(val.double().cpu() if torch.is_tensor(val) else val)
         gen_child = torch.Generator(dev).manual_seed(args.seed * 1000 + j)
+        timing = {}
+        t_last = [time.time()]
+
+        def tick(name):
+            torch.cuda.synchronize()
+            timing[name] = timing.get(name, 0.0) + time.time() - t_last[0]
+            t_last[0] = time.time()
         for q0 in range(0, T, args.batch):
+            t_last[0] = time.time()
             x = X[q0:q0 + args.batch, j].to(dev).flatten(1)
             s = S[q0:q0 + args.batch, j].to(dev).flatten(1)
             x0 = diff.x0_hat(x, EPS[q0:q0 + args.batch, j].to(dev).flatten(1), i)
@@ -150,6 +158,7 @@ def main():
             else:
                 g, aux = est.estimate_all(x, pools, abar)
                 gs.update(g)
+                put('ab_lidar_tilt', (g['lidar'] * g['tilt_mirror']).sum(-1))
                 put('ess_mix', aux['ess_mix']), put('ess_mix_star', aux['ess_mix_star']), put('kappa', aux['kappa'])
                 cv = {'bar_mixture': (g['bar_mixture'], aux['w'] @ pools.z)}
             if 'beta' in parts:
@@ -171,9 +180,11 @@ def main():
                 cm = gs['concatenated'] - gs['bar_mixture']
                 put('diag_sq', (dg * dg).sum(-1)), put('catmix_sq', (cm * cm).sum(-1))
                 put('diag_dot_catmix', (dg * cm).sum(-1)), put('diag_dot_mix', (dg * gs['bar_mixture']).sum(-1))
+            tick('pools')
             if 'plugin' in parts:
                 gs['plug_in'] = torch.cat([plug_in(diff, clf, x[c:c + args.grad_batch], i, args.target, args.lam, shape)
                                            for c in range(0, x.shape[0], args.grad_batch)])
+            tick('plugin')
             if parts & {'mc', 'bellman'}:
                 vj = {}
                 for c in range(0, x.shape[0], args.grad_batch):
@@ -182,10 +193,13 @@ def main():
                                            shape).items():
                         vj.setdefault(k, []).append(v)
                 gs.update({k: torch.cat(v) for k, v in vj.items()})
+            tick('mc_bellman')
             for k, gk in gs.items():
                 a_, b_ = dots(gk, s)
                 put(f'a_{k}', a_), put(f'b_{k}', b_)
-        out['bands'].append({'step': i, 'abar': abar, **{k: torch.cat(v) for k, v in rec.items()}})
+        out['bands'].append({'step': i, 'abar': abar, 'seconds': timing,
+                             'peak_gb': torch.cuda.max_memory_allocated() / 1e9,
+                             **{k: torch.cat(v) for k, v in rec.items()}})
         print(f'band {j} (abar {abar:.3f}) done, {time.time() - t_start:.0f} s', flush=True)
     out['meta']['seconds'] = time.time() - t_start
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)

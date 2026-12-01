@@ -1,9 +1,11 @@
 """Block 7: guided sampling with each estimator and the downstream metrics (EXPERIMENT_PLAN 块 7, 实验设定 §5.2).
 
 sample  x_prev = mu + sigma^2 g_hat(x) + sigma z at every step (the twisted proposal of 大纲 §1, no
-        extra coefficient), g_hat from --config in {zero, lidar, bar_mixture, weighted_average, plug_in};
+        extra coefficient), g_hat from --config in {zero, lidar, concatenated, bar_mixture, weighted_average,
+        plug_in};
         pools as in eval_offline.py. Writes uint8 images and log p(y | x0) under the guidance classifier.
-eval    per sample file: held-out ConvNeXt accuracy for class y (main metric), FID-2048 against the
+eval    per sample file: held-out ConvNeXt accuracy for class y (main metric, with a 95% interval and the
+        per-sample correctness saved for paired comparisons), FID-2048 against the
         class's CIFAR-10 train + test images (TFG's reference set), LPIPS (AlexNet) mean pairwise
         distance over random pairs, guidance-classifier log p(y | x0) mean with a 95% interval.
 """
@@ -27,7 +29,7 @@ def sample(args):
     diff = TFGDiffusion(args.model, args.ckpt, args.tfg, args.steps, dev)
     clf = Classifier(args.model, args.clf_kind, args.clf_path, args.tfg, args.preprocess, dev)
     pools = None
-    if args.config in ('lidar', 'bar_mixture', 'weighted_average'):
+    if args.config in ('lidar', 'concatenated', 'bar_mixture', 'weighted_average'):
         zb, lrb = pool_from(args.base, args.target, args.lam, dev)
         zt, lrt = pool_from(args.tilt, args.target, args.lam, dev)
         pools = est.Pools.build(zb, lrb, zt, lrt)
@@ -46,6 +48,8 @@ def sample(args):
                     xf = x.flatten(1)
                     if args.config == 'weighted_average':
                         g = est.estimate_all(xf, pools, diff.abar[i])[0]['weighted_average']
+                    elif args.config == 'concatenated':
+                        g = est.pool_gradient(xf, pools.z, pools.log_r, diff.abar[i])[0]
                     else:
                         g = est.estimate_core(xf, pools, diff.abar[i])['g_mix' if args.config == 'bar_mixture' else 'g_lidar']
                     shift = g.view_as(x)
@@ -75,7 +79,7 @@ def real_class_images(data_path, c):
 def evaluate(args):
     sys.path.insert(0, str(REPO))
     import lpips
-    from eval.eval_cifar import heldout_accuracy, inception_features
+    from eval.eval_cifar import inception_features, processed_batches
     from pytorch_fid.fid_score import calculate_frechet_distance
     from pytorch_fid.inception import InceptionV3
     from transformers import ConvNextForImageClassification, ConvNextImageProcessor
@@ -100,7 +104,10 @@ def evaluate(args):
         f = inception_features(imgs, inception, dev)
         fid = float(calculate_frechet_distance(*real_stats[c], f.mean(0), np.cov(f, rowvar=False)))
         with torch.no_grad():
-            acc = heldout_accuracy(imgs, c, held, held_proc, dev)
+            correct = torch.cat([held(pixel_values=px.to(dev)).logits.argmax(-1).cpu() == c
+                                 for px in processed_batches(imgs, held_proc)]).double()
+            acc = float(correct.mean())
+            acc_se = float(correct.std() / np.sqrt(len(correct)))
             g = torch.Generator().manual_seed(0)
             i, j = torch.randint(0, len(imgs), (2, args.lpips_pairs), generator=g)
             keep = i != j
@@ -112,7 +119,9 @@ def evaluate(args):
                 dist.append(lp_net(xa, xb).flatten().cpu())
             dist = torch.cat(dist).double()
         se = float(log_r.std() / np.sqrt(len(log_r)))
-        rows.append({'config': config, 'class': c, 'n': len(imgs), 'heldout_acc': acc, 'fid': fid,
+        rows.append({'config': config, 'class': c, 'n': len(imgs), 'heldout_acc': acc,
+                     'heldout_acc_ci': [acc - 1.96 * acc_se, acc + 1.96 * acc_se],
+                     'heldout_correct': correct.int().tolist(), 'fid': fid,
                      'lpips_div': float(dist.mean()), 'log_r_mean': float(log_r.mean()),
                      'log_r_ci': [float(log_r.mean()) - 1.96 * se, float(log_r.mean()) + 1.96 * se]})
         print(json.dumps(rows[-1]), flush=True)
@@ -130,7 +139,7 @@ def main():
     ap.add_argument('--clf-kind')
     ap.add_argument('--clf-path')
     ap.add_argument('--preprocess', default='unit')
-    ap.add_argument('--config', choices=['zero', 'lidar', 'bar_mixture', 'weighted_average', 'plug_in'])
+    ap.add_argument('--config', choices=['zero', 'lidar', 'concatenated', 'bar_mixture', 'weighted_average', 'plug_in'])
     ap.add_argument('--base', nargs='*', default=[])
     ap.add_argument('--tilt', nargs='*', default=[])
     ap.add_argument('--target', type=int)

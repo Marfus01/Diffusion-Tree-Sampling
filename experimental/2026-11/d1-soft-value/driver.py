@@ -18,7 +18,7 @@ from pathlib import Path
 PHASES = [  # name, dependencies, time limit
     ('l2-gen1', [], '00:40:00'), ('l3-gen1', [], '01:30:00'),
     ('l2-gen2', ['l2-gen1'], '00:40:00'), ('l2-eval', ['l2-gen2'], '01:20:00'),
-    ('l2-analyze', ['l2-eval'], '00:20:00'), ('l2-down', ['l2-gen2'], '00:50:00'),
+    ('l2-analyze', ['l2-eval'], '00:20:00'), ('l2-down', ['l2-analyze'], '01:00:00'),
     ('l2-down-eval', ['l2-down'], '00:40:00'), ('l3-eval1', ['l3-gen1'], '01:00:00'),
     ('l3-gen2', ['l2-analyze', 'l3-eval1'], '01:30:00'), ('l3-eval2', ['l3-gen2'], '01:00:00'),
     ('l3-analyze2', ['l3-eval2'], '00:20:00'),
@@ -36,14 +36,16 @@ def queued():
     return len([l for l in sh('squeue', '-u', os.environ['USER'], '-h', '-r', '-o', '%i').split() if l])
 
 
-def task_states(job_ids):
-    """index -> state of the latest attempt; indices not yet listed individually are pending."""
-    out = {}
-    for line in sh('sacct', '-n', '-P', '-X', '-j', ','.join(job_ids), '-o', 'JobID,State').splitlines():
+def task_states(attempts):
+    """index -> state in the latest attempt covering it (attempts: [[job id, indices], ...]);
+    an index whose latest attempt has no individual sacct record yet is pending."""
+    seen = {}
+    for line in sh('sacct', '-n', '-P', '-X', '-j', ','.join(a[0] for a in attempts), '-o', 'JobID,State').splitlines():
         jid, state = line.split('|')[:2]
         if '_' in jid and '[' not in jid:
-            out[int(jid.split('_')[1])] = (int(jid.split('_')[0]), state.split()[0])
-    return {i: s for i, (_, s) in out.items()}
+            seen[(jid.split('_')[0], int(jid.split('_')[1]))] = state.split()[0]
+    latest = {i: jid for jid, idx in attempts for i in idx}
+    return {i: seen.get((jid, i), 'PENDING') for i, jid in latest.items()}
 
 
 def main():
@@ -99,7 +101,7 @@ def submit(root, phase, tlim, indices, s, say):
     if not jid.isdigit():
         say(f'{phase} submission failed: {jid!r}')
         return False
-    s['jobs'].append(jid)
+    s['jobs'].append([jid, indices])
     say(f'{phase} submitted job {jid} tasks {indices}')
     return True
 

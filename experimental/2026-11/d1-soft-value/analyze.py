@@ -4,7 +4,10 @@ Trajectories with even index form the calibration split, odd the test split. Per
 configuration k the per-trajectory loss term is l_k = R (a_k - 2 b_k) (zero configuration: 0).
   - Main bands: the bands whose median ESS of the base-pool kernel weights (class-independent) on
     the calibration split is at least ESS_MIN; the pool estimators carry no signal where it is ~1.
-  - delta_b = 0.05 |L(0) - L(A–b)| on the calibration split; delta = mean over the main bands.
+  - delta = 0.05 |mean_b (L_b(0) - L_b(A–b))| over the main bands on the calibration split
+    (delta_b per band is reported).
+  - Level 2 (块 2) gates: improvement, pass iff the upper end < -delta. Level 3 (块 6, --level l3):
+    non-inferiority with the tolerance eps = delta of that level, pass iff the upper end < eps.
   - Main endpoint D_{k,l}: per trajectory the equal-weight average of l_k - l_l over the main bands,
     mean and 95% interval on the test split (the trajectory is the cluster). pass: upper < -delta;
     insufficient: interval contains -delta; fail: lower > -delta. Gates are judged at c = 1.
@@ -28,15 +31,16 @@ def interval(v):
     return {'mean': m, 'lo': m - Z95 * se, 'hi': m + Z95 * se, 'n': int(len(v))}
 
 
-def verdict(ci, delta):
-    if ci['hi'] < -delta:
+def verdict(ci, threshold):
+    """pass iff the interval lies below threshold (-delta at level 2, +eps at level 3)."""
+    if ci['hi'] < threshold:
         return 'pass'
-    if ci['lo'] > -delta:
+    if ci['lo'] > threshold:
         return 'fail'
     return 'insufficient'
 
 
-def analyze(ev):
+def analyze(ev, level):
     R = torch.exp(ev['log_R']).numpy()
     T = len(R)
     cal, test = np.arange(T) % 2 == 0, np.arange(T) % 2 == 1
@@ -52,11 +56,20 @@ def analyze(ev):
     deltas = []
     for b in bands:
         rb = {'abar': b['abar'], 'step': b['step']}
-        delta_b = 0.05 * abs(loss(b, 'lidar')[cal].mean())
+        gain = -loss(b, 'lidar')[cal].mean()                      # L(0) - L(A–b) on the calibration split
         rb['main'] = bool(np.median(b['ess_lidar'].numpy()[cal]) >= ESS_MIN)
         if rb['main']:
-            deltas.append(delta_b)
-        rb['delta'] = float(delta_b)
+            deltas.append(gain)
+        rb['delta'] = float(0.05 * abs(gain))
+        if 'ab_lidar_tilt' in b:                                  # constant-kappa average, kappa fit on calibration
+            aA, aB, ab_ = b['a_lidar'].numpy(), b['a_tilt_mirror'].numpy(), b['ab_lidar_tilt'].numpy()
+            bA, bB = b['b_lidar'].numpy(), b['b_tilt_mirror'].numpy()
+            # l(k) = R [k^2 aA + (1-k)^2 aB + 2k(1-k) ab - 2(k bA + (1-k) bB)], quadratic in k
+            q2 = (R * (aA + aB - 2 * ab_))[cal].mean()
+            q1 = (R * (-2 * aB + 2 * ab_ - 2 * bA + 2 * bB))[cal].mean()
+            k = float(-q1 / (2 * q2))
+            b['__l_kappa_const'] = R * (k * k * aA + (1 - k) ** 2 * aB + 2 * k * (1 - k) * ab_ - 2 * (k * bA + (1 - k) * bB))
+            rb['kappa_const_cal'] = k
         rb['loss_test'] = {k: interval(loss(b, k)[test]) for k in ['zero'] + configs}
         A = {k: float((R * b[f'a_{k}'].numpy())[cal].mean()) for k in configs}
         B = {k: float((R * b[f'b_{k}'].numpy())[cal].mean()) for k in configs}
@@ -72,12 +85,15 @@ def analyze(ev):
             beta_opt = 1 - one_m
             l_beta = R * (ga + 2 * one_m * gu + one_m ** 2 * uu - 2 * (gb_ + one_m * us))
             l_zero = R * (ga + 2 * gu + uu - 2 * (gb_ + us))
-            rb[f'beta_{k}'] = {'beta_opt_cal': beta_opt,
+            grid = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25]
+            curve = {g: float((R * (ga + 2 * (1 - g) * gu + (1 - g) ** 2 * uu - 2 * (gb_ + (1 - g) * us)))[cal].mean())
+                     for g in grid}
+            rb[f'beta_{k}'] = {'beta_opt_cal': beta_opt, 'loss_grid_cal': curve,
                                'D_beta_opt_vs_beta1_test': interval((l_beta - loss(b, k))[test]),
                                'D_beta0_vs_beta1_test': interval((l_zero - loss(b, k))[test])}
             if f'beta_star_{k}' in b:
                 bs = b[f'beta_star_{k}'].numpy()
-                rb[f'beta_{k}']['bootstrap_beta_star_quantiles'] = np.quantile(bs, [0.1, 0.25, 0.5, 0.75, 0.9]).tolist()
+                rb[f'beta_{k}']['bootstrap_beta_star_quantiles_cal'] = np.quantile(bs[cal], [0.1, 0.25, 0.5, 0.75, 0.9]).tolist()
         for a in sorted({k[len('a_bar_a'):] for k in b if k.startswith('a_bar_a')}):
             rb.setdefault('alpha', {})[a] = {
                 'D_bar_vs_cat_test': interval((loss(b, f'bar_a{a}') - loss(b, f'cat_a{a}'))[test]),
@@ -95,17 +111,24 @@ def analyze(ev):
         res['gates'] = {}
         res['delta'] = None
         return res
-    delta = float(np.mean(deltas))
+    delta = float(0.05 * abs(np.mean(deltas)))
     res['delta'] = delta
+    threshold = -delta if level == 'l2' else delta
+    res['level'] = level
+
+    def lk(b, k):
+        return b['__l_kappa_const'] if k == 'weighted_average_kappa_const' else loss(b, k)
 
     def band_avg_diff(k, l):
-        return np.mean([loss(b, k) - loss(b, l) for b in main], 0)
+        return np.mean([lk(b, k) - lk(b, l) for b in main], 0)
     res['gates'] = {}
     for k, l in GATES + [('bar_mixture', 'zero'), ('lidar', 'zero'), ('bar_mixture', 'plug_in'),
-                         ('bar_mixture', 'mc_proxy'), ('bar_mixture', 'tilt_mirror')]:
-        if all(c == 'zero' or c in configs for c in (k, l)):
+                         ('bar_mixture', 'mc_proxy'), ('bar_mixture', 'tilt_mirror'),
+                         ('bar_mixture', 'weighted_average_kappa_const')]:
+        have = configs + (['weighted_average_kappa_const'] if all('__l_kappa_const' in b for b in main) else [])
+        if all(c == 'zero' or c in have for c in (k, l)):
             ci = interval(band_avg_diff(k, l)[test])
-            res['gates'][f'{k} - {l}'] = {**ci, 'verdict': verdict(ci, delta), 'gated': (k, l) in GATES}
+            res['gates'][f'{k} - {l}'] = {**ci, 'verdict': verdict(ci, threshold), 'gated': (k, l) in GATES}
     return res
 
 
@@ -120,13 +143,14 @@ def main():
     ap.add_argument('--eval', nargs='+', required=True)
     ap.add_argument('--base', nargs='*', default=[])
     ap.add_argument('--lam', type=float, default=1.0)
+    ap.add_argument('--level', choices=['l2', 'l3'], default='l2')
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     res = {}
     for p in args.eval:
-        res[Path(p).stem] = analyze(torch.load(p, map_location='cpu'))
+        res[Path(p).stem] = analyze(torch.load(p, map_location='cpu'), args.level)
     if args.base:
         res['chi2_plus_1_per_class'] = chi2_per_class(args.base, args.lam)
     (out / 'analysis.json').write_text(json.dumps(res, indent=1))
@@ -134,7 +158,7 @@ def main():
     for name, r in res.items():
         if not isinstance(r, dict):
             continue
-        lines += [f'## {name}（T={r["T"]}，主终点噪声档 ᾱ={r["main_bands"]}，δ={r["delta"]}）', '',
+        lines += [f'## {name}（T={r["T"]}，主终点噪声档 ᾱ={r["main_bands"]}，δ={r["delta"]}，判据 {r.get("level")}）', '',
                   '| 比较 | 均值 | 95% 区间 | 判定 |', '|---|---|---|---|']
         lines += [f'| {k}{"" if g["gated"] else "（不设门槛）"} | {g["mean"]:.4g} | [{g["lo"]:.4g}, {g["hi"]:.4g}] | {g["verdict"]} |'
                   for k, g in r['gates'].items()]
