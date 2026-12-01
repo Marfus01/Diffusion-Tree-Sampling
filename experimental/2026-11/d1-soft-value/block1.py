@@ -41,7 +41,7 @@ CONFIG = {
     'loss_step': 20,                       # s = t - 20 on the T = 1000 linear schedule (a 50-step sampler)
     'zero': {'n': 1000, 'n_queries': 128},
     'rate': {'problems': ['1d-gmm-b1', '1d-gmm-b2.5', '2d-gmm-b1', '2d-gmm-b2'],
-             'n': [100, 1000, 10000], 'reps': 400, 'n_queries': 128},
+             'n': [100, 1000, 10000], 'reps': 400, 'n_queries': 64},
     'reference': {'reps': 4000, 'n_per_pool': 200},
     'mismatch': {'problems': ['1d-gmm-b2.5', '2d-gmm-b1'], 'abar_targets': [0.1, 0.5, 0.9],
                  'kl_targets': [1e-4, 1e-3, 0.01, 0.05, 0.2, 1.0], 'mc_min_kl': 0.01,
