@@ -27,7 +27,9 @@ L2 = (f'--model cifar10 --ckpt {M}/openai_cifar10.pt --tfg {TFG} --steps 50 '
       f'--clf-kind edadaltocg --clf-path {D}/scratch/classifiers/edadaltocg_resnet18_cifar10/pytorch_model.bin')
 L3 = (f'--model imagenet256 --ckpt {M}/openai_imagenet.pt --tfg {TFG} --steps 100 '
       f'--clf-kind google/vit-base-patch16-224 --preprocess unit')
-BANDS2, BANDS3 = '0.01,0.02,0.05,0.1,0.2,0.5', '0.005,0.01,0.03,0.1'
+# level 3: at d = 196608 the kernel logits spread like sqrt(abar) |z| (about 17 at abar = 0.005), so the
+# bands reach down to the first steps, where the base-kernel ESS can exceed 1
+BANDS2, BANDS3 = '0.01,0.02,0.05,0.1,0.2,0.5', '0.0001,0.0005,0.002,0.01,0.05'
 L3_CLASSES = [111, 130, 207, 222, 333, 444]
 REPS = [0, 1, 2]
 BASE_SEED, SIR_SEED, TRAJ_SEED = 101, 201, 301
@@ -91,7 +93,7 @@ def tasks(root, phase):
                     f'--out {out}/downstream.json')]]
     if phase == 'l3-gen1':
         return [[py('generate.py', f'--mode base {L3} --n 512 --batch 64 --seed {BASE_SEED} --shard {k} --out {out}'),
-                 py('generate.py', f'--mode traj {L3} --n 128 --batch 64 --grad-batch 8 --band-abar {BANDS3} --seed {TRAJ_SEED} --shard {k} --out {out}')]
+                 py('generate.py', f'--mode traj {L3} --n 128 --batch 64 --grad-batch 8 --band-abar {BANDS3} --half-traj --seed {TRAJ_SEED} --shard {k} --out {out}')]
                 for k in range(N3_SHARDS)]
     base3 = ' '.join(f'{out}/base_s{BASE_SEED}_shard{k}.pt' for k in range(N3_SHARDS))
     traj3 = ' '.join(f'{out}/traj_s{TRAJ_SEED}_shard{k}.pt' for k in range(N3_SHARDS))

@@ -49,6 +49,7 @@ def main():
     ap.add_argument('--target', type=int, default=None)
     ap.add_argument('--lam', type=float, default=1.0)
     ap.add_argument('--band-abar', default='0.01,0.02,0.05,0.1,0.2,0.5')
+    ap.add_argument('--half-traj', action='store_true', help='store eps and S of trajectories in float16')
     args = ap.parse_args()
     use_tf32()
     out = Path(args.out)
@@ -79,7 +80,8 @@ def main():
                     v = (yc - mu.detach()) / diff.sigma(i) ** 2
                     S_i.append(torch.autograd.grad(mu, xc, v)[0])
                     y.append(yc), eps_i.append(eps.detach())
-                Xs.append(x.detach().cpu()), Es.append(torch.cat(eps_i).cpu()), Ss.append(torch.cat(S_i).cpu())
+                lo = torch.float16 if args.half_traj else torch.float32
+                Xs.append(x.detach().cpu()), Es.append(torch.cat(eps_i).to(lo).cpu()), Ss.append(torch.cat(S_i).to(lo).cpu())
                 x = torch.cat(y)
                 continue
             with torch.no_grad():
