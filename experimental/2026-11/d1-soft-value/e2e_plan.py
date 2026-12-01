@@ -8,7 +8,7 @@ Stages (one array task per index, run by e2e.sbatch):
           for each N, A–b, A–b on 2N base samples, the concatenated pool and the BAR mixture on the
           N-subset of base pool r plus its N tilt samples. All runs of task (class, r) share the noise
           seed 900 + r, so configurations are compared on the same initial and step noise.
-  eval    2 tasks (class): downstream.py eval over the class's sample files.
+  eval    4 tasks (class, window): downstream.py eval over the unguided files and the window's files.
 The base pools are those of the stage-1 run (RUN, its l2/ directory).
 Usage: python e2e_plan.py --root <run root> --run <S1-run root> --stage <stage> [--task i | --count]
 """
@@ -24,7 +24,7 @@ CLASSES, REPS = [1, 3], [0, 1, 2]
 SIZES = [10, 50] if SMALL else [10, 50, 100, 1000, 10000]
 WINDOWS = {'w80': 200, 'w40': 600}
 N_SAMPLES = 64 if SMALL else 2560
-COUNTS = {'tilt': 2, 'sample': 6, 'eval': 2}
+COUNTS = {'tilt': 2, 'sample': 6, 'eval': 4}
 
 
 def py(script, args):
@@ -54,10 +54,11 @@ def commands(root, run, stage, task):
                                                     f'--pool-n {n} --pool-seed {500 + r} --guide-t-min {tmin} --tag r{r}_{w}_n{n}'))
         return cmds
     if stage == 'eval':
-        c = CLASSES[task]
+        c, w = CLASSES[task // 2], list(WINDOWS)[task % 2]
         lp = 200 if SMALL else 2000
-        return [py('downstream.py', f'eval --samples {root}/samples/samples_*_c{c}_*.pt --data-path {D}/data/torchvision '
-                                    f'--lpips-pairs {lp} --out {root}/eval_c{c}.json')]
+        files = f'{root}/samples/samples_zero_c{c}_r*.pt {root}/samples/samples_*_c{c}_r*_{w}*.pt'
+        return [py('downstream.py', f'eval --samples {files} --data-path {D}/data/torchvision '
+                                    f'--lpips-pairs {lp} --out {root}/eval_c{c}_{w}.json')]
     raise ValueError(stage)
 
 
