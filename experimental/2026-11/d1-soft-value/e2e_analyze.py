@@ -38,7 +38,7 @@ def main():
     ap.add_argument('--eval', nargs='+', required=True)
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
-    rows = [r for p in args.eval for r in json.loads(Path(p).read_text())]
+    rows = list({r['file']: r for p in args.eval for r in json.loads(Path(p).read_text())}.values())  # unguided files recur across windows
     key = lambda r: (r['class'], r['config'], r.get('guide_t_min'), r.get('pool_n'))
     groups = {}
     for r in rows:
