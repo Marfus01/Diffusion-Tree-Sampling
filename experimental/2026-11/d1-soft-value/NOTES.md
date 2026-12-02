@@ -2,6 +2,13 @@
 
 运行结果在研究文档仓库 `experiments/方向1/results/`：块 1 在 `S1-B1/<run_id>/`，块 2–7 在 `S1-run/<run_id>/`（`l2/analysis/`、`l3/analysis1/`、`gate_l3.json`、`classes_*.json`、各 `eval_c*.pt` 的逐轨迹标量）；远程原件在 n46 `~/run/dts/experiments/d1/`。块 1 的设定见 `block1.py` 文首，块 2–7 的规模与门槛见 `plan.py`，统计设计见 `analyze.py` 文首。
 
+## 按传递加权的离线损失（20261202-transfer，commit `5a0a6c3`）
+
+- `transfer_check.py`：第 2 级留出轨迹（8192 条，第 16–36 步）上，用 20261202-e2e 的池（A–b、拼接池、BAR，$N\in\{50,10^3,10^4\}$，3 次建池）与 plug-in，同时算 $c^*$ 与把误差换成 $J_t(\widehat g-g)$ 后的 $c^*_J$，$J_t=\partial\hat x_0/\partial x_t$ 由 $\epsilon_\theta$ 的中心差分给出（fp32、关 TF32，对 VJP 的伴随检验相对误差 $\le8\times10^{-4}$）。
+- $N=10^4$ 时 $c^*_J$ 是 $c^*$ 的 1.2–9 倍，但只在第 16 步达到 1 左右；按 $\sigma_t^4$ 合并各档后池估计量为 −0.02–0.41，plug-in 为 0.05（类 1）与 0.14（类 3），都远低于端到端最优系数（池估计量 2–8，plug-in 1–2）。传递比 $\lVert J\widehat g\rVert^2/\lVert\widehat g\rVert^2$ 对池估计量为 1.4–20、随噪声降低而减小，plug-in 为 5–53。
+- 按传递加权的收缩后收益在 $N=50$ 上的排序与端到端相反（类 1：BAR > A–b > 拼接池），$N\ge10^3$ 上三次建池间的波动大于配置间的差别。
+- 解读：单步扰动接 base 续跑的一阶传递解释不了大于 1 的最优系数。未检验的解释：$L$ 按 $\pi^*_t$ 加权，而引导采样访问的状态离目标很远（log p 偏差约 −5）；多步之间的相互作用不在一阶单步传递中。
+
 ## 引导系数扫描（20261202-scale，commit `5fd132b`）
 
 - 复用 20261202-e2e 的 tilt 池与 $s=1$ 样本，$s\in\{1,2,4,8,12.5,20\}$，$N\in\{50,10^3,10^4\}$，前 80% 时间引导。$\pi^*_0$ 由 $8\times10^4$ 个 base 样本按 $R$ 加权表示（ESS 4779 与 14711，目标留出准确率 93.5% 与 61.7%），主指标为 FID→π*。
