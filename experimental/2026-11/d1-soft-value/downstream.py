@@ -1,6 +1,6 @@
 """Guided sampling with each estimator and the downstream metrics (EXPERIMENT_PLAN 块 7, 实验设定 §5.2).
 
-sample  x_prev = mu + sigma^2 g_hat(x) + sigma z (the twisted proposal of 大纲 §1, no extra coefficient)
+sample  x_prev = mu + sigma^2 s g_hat(x) + sigma z (the twisted proposal of 大纲 §1 for s = --scale = 1)
         at the steps whose timestep exceeds --guide-t-min, base steps elsewhere; g_hat from --config in
         {zero, lidar, lidar_2n, concatenated, bar_mixture, weighted_average, plug_in}.
         Pools: the base pool, or its subset of --pool-n samples (generate.subset_index with --pool-seed;
@@ -13,6 +13,10 @@ eval    per sample file: held-out ConvNeXt accuracy for class y (main metric, wi
         guidance-classifier log p(y | x0) mean with a 95% interval, and, for pool-guided files, the RMS
         pixel distance of each sample to its nearest pool image (median and 5% quantile), also for the
         unguided file of the same class and --rep against the same pool.
+        With --target-ref (base-chain shards, unguided), the target pi*_0 ∝ p_theta,0 exp(lambda r) is
+        represented by those samples with self-normalised weights exp(lambda r): its FID-2048 statistics
+        (weighted mean and covariance), held-out accuracy and E[lambda r], so each file also gets its FID
+        to pi*_0 and its log p deviation from pi*_0.
 """
 import argparse
 import json
@@ -78,6 +82,8 @@ def sample(args):
                         else:
                             g = est.estimate_core(xf, pools, diff.abar[i])['g_mix']
                         shift = g.view_as(x)
+                if shift is not None:
+                    shift = args.scale * shift
             with torch.no_grad():
                 mu, _, _ = diff.mean(x, i)
                 x = diff.step(mu, i, gen, shift)
@@ -113,6 +119,23 @@ def nn_rms(imgs_u8, pool, dev):
     return torch.cat(out).double()
 
 
+def target_reference(paths, c, lam, inception, held, held_proc, processed_batches, inception_features, dev):
+    """pi*_0 represented by unguided samples with weights exp(lambda r): (mean, cov, accuracy, E[lambda r], ESS)."""
+    parts = [torch.load(p, map_location='cpu') for p in paths]
+    z = torch.cat([q['z'] for q in parts]).float()
+    lr = lam * torch.cat([q['logp'][:, c] for q in parts]).double()
+    w = torch.softmax(lr, 0).numpy()
+    imgs = ((z.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)
+    f = inception_features(imgs, inception, dev)
+    mu = (w[:, None] * f).sum(0)
+    cov = ((f - mu) * w[:, None]).T @ (f - mu)
+    with torch.no_grad():
+        correct = torch.cat([held(pixel_values=px.to(dev)).logits.argmax(-1).cpu() == c
+                             for px in processed_batches(imgs, held_proc)]).double().numpy()
+    return {'mu': mu, 'cov': cov, 'acc': float((w * correct).sum()), 'log_r': float((w * lr.numpy()).sum()),
+            'ess': float(1 / (w * w).sum()), 'n': len(w)}
+
+
 def evaluate(args):
     sys.path.insert(0, str(REPO))
     import lpips
@@ -129,15 +152,24 @@ def evaluate(args):
     files = [(p, torch.load(p, map_location='cpu')) for p in args.samples]
     unguided = {(d['meta']['args']['target'], d['meta']['args'].get('rep')): d['images']
                 for _, d in files if d['meta']['args']['config'] == 'zero'}
-    rows, real_stats = [], {}
+    rows, real_stats, target = [], {}, {}
     for p, d in files:
         a = d['meta']['args']
         c, imgs, log_r = a['target'], d['images'], d['log_r'].double()
         if c not in real_stats:
             f = inception_features(real_class_images(args.data_path, c), inception, dev)
             real_stats[c] = (f.mean(0), np.cov(f, rowvar=False))
+        if args.target_ref and c not in target:
+            target[c] = target_reference(args.target_ref, c, a['lam'], inception, held, held_proc,
+                                         processed_batches, inception_features, dev)
+            print(json.dumps({'target_ref_class': c, **{k: v for k, v in target[c].items() if k not in ('mu', 'cov')}}), flush=True)
         f = inception_features(imgs, inception, dev)
         fid = float(calculate_frechet_distance(*real_stats[c], f.mean(0), np.cov(f, rowvar=False)))
+        tgt = {}
+        if c in target:
+            tgt = {'fid_target': float(calculate_frechet_distance(target[c]['mu'], target[c]['cov'], f.mean(0), np.cov(f, rowvar=False))),
+                   'target_acc': target[c]['acc'], 'target_log_r': target[c]['log_r'], 'target_ess': target[c]['ess'],
+                   'log_r_dev': float(log_r.mean()) - target[c]['log_r']}
         with torch.no_grad():
             correct = torch.cat([held(pixel_values=px.to(dev)).logits.argmax(-1).cpu() == c
                                  for px in processed_batches(imgs, held_proc)]).double()
@@ -165,7 +197,8 @@ def evaluate(args):
                      'heldout_acc': acc, 'heldout_acc_ci': [acc - 1.96 * acc_se, acc + 1.96 * acc_se],
                      'heldout_correct': correct.int().tolist(), 'fid': fid, 'lpips_div': float(dist.mean()),
                      'log_r_mean': float(log_r.mean()),
-                     'log_r_ci': [float(log_r.mean()) - 1.96 * se, float(log_r.mean()) + 1.96 * se], **nn})
+                     'log_r_ci': [float(log_r.mean()) - 1.96 * se, float(log_r.mean()) + 1.96 * se],
+                     'scale': a.get('scale', 1.0), **nn, **tgt})
         print(json.dumps({k: v for k, v in rows[-1].items() if k != 'heldout_correct'}), flush=True)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(rows, indent=1))
@@ -190,6 +223,8 @@ def main():
     ap.add_argument('--guide-t-min', type=int, default=-1, help='guide only at steps with timestep > this')
     ap.add_argument('--target', type=int)
     ap.add_argument('--lam', type=float, default=1.0)
+    ap.add_argument('--scale', type=float, default=1.0, help='coefficient s on the guidance term')
+    ap.add_argument('--target-ref', nargs='*', default=[], help='unguided base shards representing pi*_0 by weights (eval)')
     ap.add_argument('--n', type=int)
     ap.add_argument('--batch', type=int, default=256)
     ap.add_argument('--grad-batch', type=int, default=256)
