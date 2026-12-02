@@ -56,7 +56,10 @@ def adjoint_relerr(diff, x, v, i, h, gen):
     x0 = diff.x0_hat(xr, diff.eps(xr, i), i)
     jtw = torch.autograd.grad(x0, xr, w.view_as(x0))[0].flatten(1)
     lhs, rhs = (w * jv).sum(-1), (jtw * v).sum(-1)
-    return float(((lhs - rhs).abs() / (w.norm(dim=-1) * jv.norm(dim=-1))).median())
+    keep = jv.norm(dim=-1) > 0                    # queries where the estimator is exactly zero carry no check
+    if not keep.any():
+        return float('nan')
+    return float(((lhs - rhs).abs() / (w.norm(dim=-1) * jv.norm(dim=-1)))[keep].median())
 
 
 def main():
@@ -118,7 +121,7 @@ def main():
                     gs[f'lidar_N{n}'], gs[f'bar_mixture_N{n}'] = core['g_lidar'], core['g_mix']
                     gs[f'concatenated_N{n}'] = est.pool_gradient(x, p.z, p.log_r, abar)[0]
             if relerr is None:
-                relerr = adjoint_relerr(diff, x, gs['lidar_N10000' if 'lidar_N10000' in gs else 'plug_in'], i, args.h, gen)
+                relerr = adjoint_relerr(diff, x, gs['plug_in'], i, args.h, gen)
             keys = list(gs)
             js = jvp_fd(diff, x, torch.stack([s] + [gs[k] for k in keys]), i, args.h)
             jS = js[0]
