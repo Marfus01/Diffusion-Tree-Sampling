@@ -3,7 +3,7 @@
 Modes, each writing <out>/<mode>_s<seed>_shard<k>.pt:
   base   unguided samples of the base chain: endpoints z and log p(c | z) for every class.
   lidar  tilt pool generated with the A–b (LiDAR) estimate on a base pool as guidance,
-         x_prev = mu + sigma^2 g_hat + sigma z, for class --target with lambda = 1; optionally on a
+         x_prev = mu + sigma^2 s g_hat + sigma z (s = --scale), for class --target with lambda = 1; optionally on a
          subset of --pool-n base samples (subset_index) and only at steps whose timestep exceeds
          --guide-t-min.
   traj   held-out base trajectories (实验设定 §5.1): at the steps nearest to --band-abar, the parent
@@ -61,6 +61,7 @@ def main():
     ap.add_argument('--pool-n', type=int, default=None, help='guide with a subset of this many base samples (lidar)')
     ap.add_argument('--pool-seed', type=int, default=0)
     ap.add_argument('--guide-t-min', type=int, default=-1, help='guide only at steps with timestep > this (lidar)')
+    ap.add_argument('--scale', type=float, default=1.0, help='coefficient s on the guidance term (lidar)')
     args = ap.parse_args()
     use_tf32()
     out = Path(args.out)
@@ -102,7 +103,7 @@ def main():
                 mu, _, _ = diff.mean(x, i)
                 shift = None
                 if args.mode == 'lidar' and diff.ts[i] > args.guide_t_min:
-                    shift = est.pool_gradient(x.flatten(1), zb, lrb, diff.abar[i])[0].view_as(x)
+                    shift = args.scale * est.pool_gradient(x.flatten(1), zb, lrb, diff.abar[i])[0].view_as(x)
                 x = diff.step(mu, i, gen, shift)
         with torch.no_grad():
             rec['logp'].append(clf.logp(x).cpu())
