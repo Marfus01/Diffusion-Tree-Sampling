@@ -29,6 +29,7 @@ s, 'new'). Descriptive diagnostics, no thresholds:
            log(#{y=1} / #{y=0}) (0.5 added to both counts when one is 0) against each family's fitted log-odds
            of the bin, log(sum sigma_j / sum (1 - sigma_j)); bin-count-weighted mean squared deviation.
            Under pow the logit is linear in lambda r.
+log_z_base_set is log of the mean of R over those 8 x 10^4 samples, the reference for zeta_hat and the BAR log Z_hat.
 Regression checks (all pools): mix at fixed eta = 1 gives zeta_hat = BAR log Z_hat; the normalised pool
 weights u and u* of both families at their endpoints equal those of BAR and of the concatenated pool.
 Output: <out>/eta_fit.json ({key: {'mix': {...}, 'pow': {...}, ...}}, key c{c}_n{N}_r{r}_{old|new}, read by
@@ -262,6 +263,7 @@ def main():
     for c in CLASSES:
         big[c] = torch.cat([load_logp(p, c) for p in ref]).double().numpy()
         w0, wpi = np.ones_like(big[c]), np.exp(big[c] - big[c].max())
+        log_z_big = float(np.log(wpi.mean()) + big[c].max())
         for r in REPS:
             base_all = load_logp(f'{args.run}/l2/base_s{101 + r}_shard0.pt', c)
             for n in SIZES:
@@ -281,7 +283,7 @@ def main():
                         fits[f]['logodds_msd'] = msd[f]
                     k = f'c{c}_n{n}_r{r}_{pool}'
                     res[k] = {**fits, 'class': c, 'pool_n': n, 'rep': r, 'pool': pool, 'alpha': alpha, 'c': cc,
-                              'bar_log_z': est.bar_log_z(lrb, lrt), 'logodds_bins': bins,
+                              'bar_log_z': est.bar_log_z(lrb, lrt), 'log_z_base_set': log_z_big, 'logodds_bins': bins,
                               'checks': endpoint_checks(lrb, lrt, fits),
                               'cdf_sup_base': cdf_sup(tl, big[c], w0), 'cdf_sup_target': cdf_sup(tl, big[c], wpi)}
                     m, p = fits['mix'], fits['pow']
