@@ -123,6 +123,14 @@ def weighted_average(g_a, var_a, g_b, var_b):
     return kappa[:, None] * g_a + (1 - kappa[:, None]) * g_b, kappa
 
 
+def kappa_mix(x, z_base, log_r_base, z_tilt, log_r_tilt, abar, kappa):
+    """kappa g_A + (1 - kappa) g_B with a constant kappa: A–b on the base pool and B–c on the tilt pool,
+    each from its own kernel-logit matrix, so g_A is computed exactly as pool_gradient on the base pool."""
+    g_a = pool_gradient(x, z_base, log_r_base, abar)[0]
+    g_b = pool_gradient(x, z_tilt, log_r_tilt, abar, log_prior=-log_r_tilt)[0]
+    return kappa * g_a + (1 - kappa) * g_b
+
+
 def estimate_all(x, pools: Pools, abar, log_z=None):
     """The five pool estimators at queries x from one kernel-logit matrix over the union.
 

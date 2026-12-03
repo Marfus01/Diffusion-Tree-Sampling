@@ -2,7 +2,8 @@
 
 sample  x_prev = mu + sigma^2 s g_hat(x) + sigma z (the twisted proposal of 大纲 §1 for s = --scale = 1)
         at the steps whose timestep exceeds --guide-t-min, base steps elsewhere; g_hat from --config in
-        {zero, lidar, lidar_2n, concatenated, bar_mixture, weighted_average, plug_in}.
+        {zero, lidar, lidar_2n, concatenated, bar_mixture, weighted_average, kappa_mix, plug_in}, where
+        kappa_mix is --kappa A–b (base subset) + (1 - --kappa) B–c (tilt pool).
         Pools: the base pool, or its subset of --pool-n samples (generate.subset_index with --pool-seed;
         lidar_2n uses the 2 --pool-n subset that contains it), and the whole tilt pool. Runs that share
         --seed share the initial and step noise. Writes uint8 images, log p(y | x0) under the guidance
@@ -32,8 +33,9 @@ from eval_offline import plug_in, pool_from
 from generate import subset_index
 from image_models import REPO, Classifier, TFGDiffusion, use_tf32
 
-POOL_CONFIGS = ('lidar', 'lidar_2n', 'concatenated', 'bar_mixture', 'weighted_average')
-TILT_CONFIGS = ('concatenated', 'bar_mixture', 'weighted_average')
+POOL_CONFIGS = ('lidar', 'lidar_2n', 'concatenated', 'bar_mixture', 'weighted_average', 'kappa_mix')
+TILT_CONFIGS = ('concatenated', 'bar_mixture', 'weighted_average', 'kappa_mix')
+UNION_CONFIGS = ('concatenated', 'bar_mixture', 'weighted_average')
 
 
 def pool_tensors(args, dev):
@@ -57,7 +59,7 @@ def sample(args):
     zb = lrb = pools = None
     if args.config in POOL_CONFIGS:
         zb, lrb, zt, lrt = pool_tensors(vars(args), dev)
-        if zt is not None:
+        if args.config in UNION_CONFIGS:
             pools = est.Pools.build(zb, lrb, zt, lrt)
     gen = torch.Generator(dev).manual_seed(args.seed * 100_003 + args.shard)
     imgs, lps = [], []
@@ -77,6 +79,8 @@ def sample(args):
                             g = est.pool_gradient(xf, zb, lrb, diff.abar[i])[0]
                         elif args.config == 'concatenated':
                             g = est.pool_gradient(xf, pools.z, pools.log_r, diff.abar[i])[0]
+                        elif args.config == 'kappa_mix':
+                            g = est.kappa_mix(xf, zb, lrb, zt, lrt, diff.abar[i], args.kappa)
                         elif args.config == 'weighted_average':
                             g = est.estimate_all(xf, pools, diff.abar[i])[0]['weighted_average']
                         else:
@@ -198,7 +202,7 @@ def evaluate(args):
                      'heldout_correct': correct.int().tolist(), 'fid': fid, 'lpips_div': float(dist.mean()),
                      'log_r_mean': float(log_r.mean()),
                      'log_r_ci': [float(log_r.mean()) - 1.96 * se, float(log_r.mean()) + 1.96 * se],
-                     'scale': a.get('scale', 1.0), **nn, **tgt})
+                     'scale': a.get('scale', 1.0), 'kappa': a.get('kappa'), **nn, **tgt})
         print(json.dumps({k: v for k, v in rows[-1].items() if k != 'heldout_correct'}), flush=True)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(rows, indent=1))
@@ -215,7 +219,7 @@ def main():
     ap.add_argument('--clf-path')
     ap.add_argument('--preprocess', default='unit')
     ap.add_argument('--config', choices=['zero', 'lidar', 'lidar_2n', 'concatenated', 'bar_mixture',
-                                         'weighted_average', 'plug_in'])
+                                         'weighted_average', 'kappa_mix', 'plug_in'])
     ap.add_argument('--base', nargs='*', default=[])
     ap.add_argument('--tilt', nargs='*', default=[])
     ap.add_argument('--pool-n', type=int, default=None)
@@ -224,6 +228,7 @@ def main():
     ap.add_argument('--target', type=int)
     ap.add_argument('--lam', type=float, default=1.0)
     ap.add_argument('--scale', type=float, default=1.0, help='coefficient s on the guidance term')
+    ap.add_argument('--kappa', type=float, default=None, help='constant weight of A–b in kappa_mix')
     ap.add_argument('--target-ref', nargs='*', default=[], help='unguided base shards representing pi*_0 by weights (eval)')
     ap.add_argument('--n', type=int)
     ap.add_argument('--batch', type=int, default=256)
