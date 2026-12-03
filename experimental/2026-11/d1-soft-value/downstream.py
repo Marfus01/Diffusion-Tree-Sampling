@@ -2,8 +2,12 @@
 
 sample  x_prev = mu + sigma^2 s g_hat(x) + sigma z (the twisted proposal of 大纲 §1 for s = --scale = 1)
         at the steps whose timestep exceeds --guide-t-min, base steps elsewhere; g_hat from --config in
-        {zero, lidar, lidar_2n, concatenated, bar_mixture, weighted_average, kappa_mix, plug_in}, where
-        kappa_mix is --kappa A–b (base subset) + (1 - --kappa) B–c (tilt pool).
+        {zero, lidar, lidar_2n, concatenated, bar_mixture, weighted_average, kappa_mix, bar_mix_eta, bar_pow_eta,
+        plug_in}, where kappa_mix is --kappa A–b (base subset) + (1 - --kappa) B–c (tilt pool), and bar_mix_eta /
+        bar_pow_eta are the union-pool estimator with the mixture / power source family of the tilt pool
+        (estimators.mixture_log_prior / power_log_prior), its (eta, log Z) read from --eta-fit under --eta-key
+        (eta_fit.py output). --force-eta and --force-log-z (a number or 'bar' for the BAR log Z_hat) override
+        the fitted values for the endpoint checks.
         Pools: the base pool, or its subset of --pool-n samples (generate.subset_index with --pool-seed;
         lidar_2n uses the 2 --pool-n subset that contains it), and the whole tilt pool. Runs that share
         --seed share the initial and step noise. Writes uint8 images, log p(y | x0) under the guidance
@@ -33,9 +37,10 @@ from eval_offline import plug_in, pool_from
 from generate import subset_index
 from image_models import REPO, Classifier, TFGDiffusion, use_tf32
 
-POOL_CONFIGS = ('lidar', 'lidar_2n', 'concatenated', 'bar_mixture', 'weighted_average', 'kappa_mix')
-TILT_CONFIGS = ('concatenated', 'bar_mixture', 'weighted_average', 'kappa_mix')
-UNION_CONFIGS = ('concatenated', 'bar_mixture', 'weighted_average')
+ETA_CONFIGS = {'bar_mix_eta': ('mix', est.mixture_log_prior), 'bar_pow_eta': ('pow', est.power_log_prior)}
+POOL_CONFIGS = ('lidar', 'lidar_2n', 'concatenated', 'bar_mixture', 'weighted_average', 'kappa_mix', *ETA_CONFIGS)
+TILT_CONFIGS = ('concatenated', 'bar_mixture', 'weighted_average', 'kappa_mix', *ETA_CONFIGS)
+UNION_CONFIGS = ('concatenated', 'bar_mixture', 'weighted_average', *ETA_CONFIGS)
 
 
 def pool_tensors(args, dev):
@@ -51,6 +56,15 @@ def pool_tensors(args, dev):
     return zb, lrb, zt, lrt
 
 
+def source_prior(args, pools):
+    """(log prior [N] of the eta-family config, eta, log Z) from the fit file or the forced values."""
+    family, fn = ETA_CONFIGS[args.config]
+    fit = json.loads(Path(args.eta_fit).read_text())[args.eta_key][family] if args.eta_fit else {}
+    eta = fit['eta'] if args.force_eta is None else args.force_eta
+    log_z = fit.get('log_z') if args.force_log_z is None else (pools.log_z if args.force_log_z == 'bar' else float(args.force_log_z))
+    return fn(pools.log_r, pools.alpha, eta, log_z), eta, log_z
+
+
 def sample(args):
     use_tf32()
     dev = 'cuda'
@@ -61,6 +75,11 @@ def sample(args):
         zb, lrb, zt, lrt = pool_tensors(vars(args), dev)
         if args.config in UNION_CONFIGS:
             pools = est.Pools.build(zb, lrb, zt, lrt)
+    src_lp = None
+    if args.config in ETA_CONFIGS:
+        src_lp, eta, log_z = source_prior(args, pools)
+        args.eta_used, args.log_z_used, args.bar_log_z = eta, log_z, pools.log_z
+        print(json.dumps({'eta': eta, 'log_z': log_z, 'bar_log_z': pools.log_z}), flush=True)
     gen = torch.Generator(dev).manual_seed(args.seed * 100_003 + args.shard)
     imgs, lps = [], []
     t0 = time.time()
@@ -81,6 +100,8 @@ def sample(args):
                             g = est.pool_gradient(xf, pools.z, pools.log_r, diff.abar[i])[0]
                         elif args.config == 'kappa_mix':
                             g = est.kappa_mix(xf, zb, lrb, zt, lrt, diff.abar[i], args.kappa)
+                        elif args.config in ETA_CONFIGS:
+                            g = est.pool_gradient(xf, pools.z, pools.log_r, diff.abar[i], log_prior=src_lp)[0]
                         elif args.config == 'weighted_average':
                             g = est.estimate_all(xf, pools, diff.abar[i])[0]['weighted_average']
                         else:
@@ -202,7 +223,8 @@ def evaluate(args):
                      'heldout_correct': correct.int().tolist(), 'fid': fid, 'lpips_div': float(dist.mean()),
                      'log_r_mean': float(log_r.mean()),
                      'log_r_ci': [float(log_r.mean()) - 1.96 * se, float(log_r.mean()) + 1.96 * se],
-                     'scale': a.get('scale', 1.0), 'kappa': a.get('kappa'), **nn, **tgt})
+                     'scale': a.get('scale', 1.0), 'kappa': a.get('kappa'), 'eta_key': a.get('eta_key'), 'eta': a.get('eta_used'),
+                     'log_z_src': a.get('log_z_used'), **nn, **tgt})
         print(json.dumps({k: v for k, v in rows[-1].items() if k != 'heldout_correct'}), flush=True)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(rows, indent=1))
@@ -219,7 +241,7 @@ def main():
     ap.add_argument('--clf-path')
     ap.add_argument('--preprocess', default='unit')
     ap.add_argument('--config', choices=['zero', 'lidar', 'lidar_2n', 'concatenated', 'bar_mixture',
-                                         'weighted_average', 'kappa_mix', 'plug_in'])
+                                         'weighted_average', 'kappa_mix', *ETA_CONFIGS, 'plug_in'])
     ap.add_argument('--base', nargs='*', default=[])
     ap.add_argument('--tilt', nargs='*', default=[])
     ap.add_argument('--pool-n', type=int, default=None)
@@ -229,6 +251,10 @@ def main():
     ap.add_argument('--lam', type=float, default=1.0)
     ap.add_argument('--scale', type=float, default=1.0, help='coefficient s on the guidance term')
     ap.add_argument('--kappa', type=float, default=None, help='constant weight of A–b in kappa_mix')
+    ap.add_argument('--eta-fit', default=None, help='eta_fit.py parameter file (bar_mix_eta, bar_pow_eta)')
+    ap.add_argument('--eta-key', default=None, help='pool key in --eta-fit, c{class}_n{N}_r{r}_{old|new}')
+    ap.add_argument('--force-eta', type=float, default=None)
+    ap.add_argument('--force-log-z', default=None, help="a number, or 'bar' for the BAR log Z_hat")
     ap.add_argument('--target-ref', nargs='*', default=[], help='unguided base shards representing pi*_0 by weights (eval)')
     ap.add_argument('--n', type=int)
     ap.add_argument('--batch', type=int, default=256)
