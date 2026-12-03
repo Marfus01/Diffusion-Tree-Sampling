@@ -36,14 +36,15 @@ def main():
         k0 = est.kappa_mix(x, zb, lrb, zt, lrt, abar, 0.0)
         k1 = est.kappa_mix(x, zb, lrb, zt, lrt, abar, 1.0)
         kh = est.kappa_mix(x, zb, lrb, zt, lrt, abar, 0.5)
-        rel = lambda a, b: ((a - b).norm(dim=-1) / b.norm(dim=-1)).max().item()
+        # relative to the largest reference norm: single-particle weights give g = 0 at some queries
+        rel = lambda a, b: ((a - b).norm(dim=-1).max() / b.norm(dim=-1).max().clamp_min(1e-30)).item()
         print(json.dumps({'abar': abar, 'pool_n': args.pool_n,
                           'kappa0_vs_tilt_mirror_max_rel': rel(k0, ref['tilt_mirror']),
                           'kappa1_equal_pool_gradient': torch.equal(k1, est.pool_gradient(x, zb, lrb, abar)[0]),
                           'kappa1_vs_lidar_max_rel': rel(k1, ref['lidar']),
                           'kappa_half_vs_average_max_rel': rel(kh, 0.5 * ref['lidar'] + 0.5 * ref['tilt_mirror']),
-                          'norm_g_a_median': ref['lidar'].norm(dim=-1).median().item(),
-                          'norm_g_b_median': ref['tilt_mirror'].norm(dim=-1).median().item()}))
+                          'norm_g_a_max': ref['lidar'].norm(dim=-1).max().item(),
+                          'norm_g_b_max': ref['tilt_mirror'].norm(dim=-1).max().item()}))
 
 
 if __name__ == '__main__':
