@@ -72,19 +72,23 @@ def balance_log_prior(log_r, alpha, log_z):
 def mixture_log_prior(log_r, alpha, eta, log_z):
     """log p_0 / q_mix for the tilt-pool source q_1 = (1 - eta) p_0 + eta pi*_0:
     -log(alpha' + (1 - alpha') R / Z) with alpha' = 1 - (1 - alpha) eta. Written so that eta = 1 gives
-    balance_log_prior(log_r, alpha, log_z) bit for bit (alpha' = alpha + (1 - alpha)(1 - eta) is exact there)
-    and eta = 0 gives exactly 0 (the concatenated pool)."""
+    balance_log_prior(log_r, alpha, log_z) bit for bit (alpha' = alpha + (1 - alpha)(1 - eta) is exact there).
+    At eta = 0 the prior is constant and returned as exact zeros, so the kernel logits are those of the
+    concatenated pool bit for bit (a computed constant vector can differ in the last bit between the
+    vectorised and scalar paths of a CPU kernel)."""
+    if eta == 0:
+        return torch.zeros_like(log_r)
     log_ap = math.log(alpha + (1 - alpha) * (1 - eta))
-    log_1map = math.log1p(-alpha) + (math.log(eta) if eta > 0 else -math.inf)
-    return -torch.logaddexp(torch.full_like(log_r, log_ap), log_1map + log_r - log_z)
+    return -torch.logaddexp(torch.full_like(log_r, log_ap), math.log1p(-alpha) + math.log(eta) + log_r - log_z)
 
 
 def power_log_prior(log_r, alpha, eta, log_z):
-    """log p_0 / q_mix up to a constant for q_1 ∝ p_0 R^eta with normaliser Z_eta = exp(log_z):
-    -log(alpha + (1 - alpha) R^eta / Z_eta), shifted so that its maximum is 0. The shift leaves the weights
-    unchanged and makes eta = 0 add exactly 0 to the kernel logits (the concatenated pool bit for bit)."""
-    lp = balance_log_prior(eta * log_r, alpha, log_z)
-    return lp - lp.max()
+    """log p_0 / q_mix for q_1 ∝ p_0 R^eta with normaliser Z_eta = exp(log_z): -log(alpha + (1 - alpha) R^eta / Z_eta).
+    eta = 1 is balance_log_prior; at eta = 0 the prior is constant and returned as exact zeros (the
+    concatenated pool), as in mixture_log_prior."""
+    if eta == 0:
+        return torch.zeros_like(log_r)
+    return balance_log_prior(eta * log_r, alpha, log_z)
 
 
 @dataclass
