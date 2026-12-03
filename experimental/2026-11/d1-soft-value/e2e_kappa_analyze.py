@@ -3,8 +3,8 @@ concatenated pool and the BAR mixture taken from the coefficient sweep (e2e_scal
 
 Per class: FID to pi*_0, held-out accuracy and log p deviation for each (kappa, N, s), averaged over
 replicates; each (kappa, N) at the s minimising its mean FID to pi*_0, next to the concatenated pool and
-BAR at theirs; per replicate, the FID-to-pi*_0 difference of each kappa < 1 against A–b, both at their
-own best s. kappa = 1 and the two sweep configurations choose s on the sweep's grid {1, 2, 4, 8, 12.5, 20},
+BAR at theirs; per replicate, the FID-to-pi*_0 difference of each kappa < 1 against A–b and of each kappa
+against BAR, each at its own best s. kappa = 1 and the two sweep configurations choose s on the sweep's grid {1, 2, 4, 8, 12.5, 20},
 kappa < 1 on this run's grid. With --tilt-logr (tilt_logr.py), the tilt pools' log p(y | x0) against its
 mean under pi*_0 and under the base model.
 Usage: python e2e_kappa_analyze.py --eval eval_c*_r*.json --scale-eval <sweep>/eval_c*_r*.json
@@ -101,6 +101,17 @@ def main():
                 fk, s = best(c, 'kappa', n, k)
                 d = [g[(c, 'kappa', n, s, k)][r]['fid_target'] - a[r]['fid_target'] for r in (0, 1, 2)]
                 L.append(f'| {n} | {k:g} | {s:g} | {sa:g} | ' + ' | '.join(f'{x:+.1f}' for x in d) + f' | {np.mean(d):+.1f} |')
+        L.append('')
+        L += [f'### 类 {c}：对 BAR 的 FID→π* 差（各自最优 s，逐次建池）', '',
+              '负值表示比 BAR 更接近 π*_0。每行最后一列为三次的均值。', '',
+              '| N | κ | 最优 s | BAR 最优 s | r=0 | r=1 | r=2 | 均值 |', '|---|---|---|---|---|---|---|---|']
+        for n in sizes:
+            _, sb = best(c, 'bar_mixture', n, None)
+            b = g[(c, 'bar_mixture', n, sb, None)]
+            for k in kappas:
+                _, s = best(c, 'kappa', n, k)
+                d = [g[(c, 'kappa', n, s, k)][r]['fid_target'] - b[r]['fid_target'] for r in (0, 1, 2)]
+                L.append(f'| {n} | {k:g} | {s:g} | {sb:g} | ' + ' | '.join(f'{x:+.1f}' for x in d) + f' | {np.mean(d):+.1f} |')
         L.append('')
         L += [f'### 类 {c}：最优 s 落在网格端点的 (κ, N)', '']
         edge = []

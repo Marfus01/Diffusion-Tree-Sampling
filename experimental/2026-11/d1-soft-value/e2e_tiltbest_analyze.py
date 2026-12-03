@@ -6,7 +6,7 @@ Per class: FID to pi*_0, held-out accuracy and log p deviation for each (configu
 tilt pools, averaged over replicates; each configuration at the s minimising its mean FID to pi*_0
 (sweep configurations on the sweep's grid {1, 2, 4, 8, 12.5, 20}, new-pool runs on this run's grid); per
 replicate, the FID-to-pi*_0 difference of new against old tilt pool for the concatenated pool and BAR,
-both at their own best s. With --tilt-logr-old/--tilt-logr-new (tilt_logr.py), the log p(y | x0) of
+and of BAR against the concatenated pool on the same tilt pool, each at its own best s. With --tilt-logr-old/--tilt-logr-new (tilt_logr.py), the log p(y | x0) of
 both tilt pools against its mean under pi*_0 and under the base model.
 Usage: python e2e_tiltbest_analyze.py --eval eval_c*_r*.json --scale-eval <sweep>/eval_c*_r*.json
                                       [--tilt-logr-old a.json --tilt-logr-new b.json] --out <dir>
@@ -102,6 +102,16 @@ def main():
                 so, sn = best(c, cfg, 'old', n), best(c, cfg, 'new', n)
                 d = [g[(c, cfg, 'new', n, sn)][r]['fid_target'] - g[(c, cfg, 'old', n, so)][r]['fid_target'] for r in (0, 1, 2)]
                 L.append(f'| {n} | {NAMES[cfg]} | {so:g} | {sn:g} | ' + ' | '.join(f'{x:+.1f}' for x in d) + f' | {np.mean(d):+.1f} |')
+        L.append('')
+        L += [f'### 类 {c}：BAR 减拼接池的 FID→π*（同一 tilt 池，各自最优 s，逐次建池）', '', '负值表示 BAR 更接近 π*_0。', '',
+              '| N | tilt 池 | 拼接池最优 s | BAR 最优 s | r=0 | r=1 | r=2 | 均值 |', '|---|---|---|---|---|---|---|---|']
+        for n in sizes:
+            for pool in ('old', 'new'):
+                sc, sb = best(c, 'concatenated', pool, n), best(c, 'bar_mixture', pool, n)
+                d = [g[(c, 'bar_mixture', pool, n, sb)][r]['fid_target'] - g[(c, 'concatenated', pool, n, sc)][r]['fid_target']
+                     for r in (0, 1, 2)]
+                lab = 's=1' if pool == 'old' else f's={TILT_S[c][n]:g}'
+                L.append(f'| {n} | {lab} | {sc:g} | {sb:g} | ' + ' | '.join(f'{x:+.1f}' for x in d) + f' | {np.mean(d):+.1f} |')
         L.append('')
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

@@ -2,6 +2,21 @@
 
 运行结果在研究文档仓库 `experiments/方向1/results/`：块 1 在 `S1-B1/<run_id>/`，块 2–7 在 `S1-run/<run_id>/`（`l2/analysis/`、`l3/analysis1/`、`gate_l3.json`、`classes_*.json`、各 `eval_c*.pt` 的逐轨迹标量）；远程原件在 n46 `~/run/dts/experiments/d1/`。块 1 的设定见 `block1.py` 文首，块 2–7 的规模与门槛见 `plan.py`，统计设计见 `analyze.py` 文首。
 
+## tilt 池按 A–b 最优 s 生成（20261203-tiltbest，commit `301dabb`）
+
+- `e2e_tiltbest_plan.py`：tilt 池由 A–b 以它在该 (类, $N$) 上的最优 $s$ 生成（类 1：8、4、8；类 3：2、2、4），base 子集与噪声 seed 同 20261202-e2e，新旧 tilt 池逐样本配对；`generate.py --scale 1` 与旧池逐位相同。在新池上跑拼接池与 BAR，$s$ 在类 1 取 {2, 4, 8}、类 3 取 {1, 2, 4}，端点组经 `D1_EXTRA` 补一格后最优 $s$ 都在网格内部。
+- 新池 log p 均值：类 1 为 −5.4、−4.5、−2.2（旧池 −8.6、−7.1、−6.5），类 3 为 −5.9、−5.1、−4.0（旧池 −6.3、−5.9、−5.7）。
+- 各自最优 $s$ 下 BAR 减拼接池的 FID→π*：类 1 由旧池的 +18.6、+5.8、+3.7 变为 +3.2、+1.5、−0.4；$N=50$ 来自 BAR 变好（新减旧 −13.3），$N\ge10^3$ 来自拼接池变差（+6.0、+4.4，最优 $s$ 由 8 降为 4）。BAR 在 $N\ge10^3$ 上新减旧的均值不超过 1.7。类 3 的变化在 ±2 以内。
+- 结果汇报：研究文档仓库 `experiments/方向1/阶段1_端到端采样.md`「tilt 池按最优 s 生成」与 `results/S1-tiltbest/20261203-tiltbest/analysis/summary.md`。
+
+## 两个单池估计量的常数加权平均（20261203-kappa，commit `fca9a4c`）
+
+- `downstream.py --config kappa_mix`：$\kappa\widehat g_{\rm A}+(1-\kappa)\widehat g_{\rm B}$，$\widehat g_{\rm A}$ 为 base 子集上的 A–b，$\widehat g_{\rm B}$ 为 tilt 池上的 B–c。`kappa_check.py`：$\kappa=0$ 对 `estimate_all` 的 tilt_mirror 最大相对差 ≤2e-5，$\kappa=1$ 与 `pool_gradient` 逐位相同；$\kappa=1$ 的样本与 20261202-scale 的 A–b 逐像素相同。
+- `e2e_kappa_plan.py`：$\kappa\in\{0,0.25,0.5,0.75\}$，$s$ 在类 1 取 {4, 8, 12.5}、类 3 取 {2, 4, 8}，下端点组经 `D1_EXTRA` 补类 1 的 $s=2$、类 3 的 $s=1$（类 3 的 $\kappa=0.25$ 未补，最优仍在 $s=2$）。tilt 池沿用 20261202-e2e（A–b，$s=1$）。
+- 各自最优 $s$ 下，$\kappa=0.75$ 对 BAR 的 FID→π* 差在类 1 为 −18.9、−4.9、−2.6（三次建池同号），类 3 为 +3.3、−1.2、−0.9；对 A–b 为 −4.7、−6.3、−2.3 与 −2.0、−1.1、−0.3。FID→π* 从 $\kappa=0$ 到 0.75 单调下降，$\kappa=0$ 在 6 组中最差；拼接池在 $N\ge10^3$ 上仍最小。
+- 解读：BAR 相对最优常数加权的一阶方差优势没有转成端到端收益；$\kappa$ 越小越差与 B–c 的来源失配一致（旧 tilt 池 log p 比目标低 5.5–8.5），未检验。
+- 结果汇报：研究文档仓库 `experiments/方向1/阶段1_端到端采样.md`「两个单池估计量的加权平均」与 `results/S1-kappa/20261203-kappa/analysis/summary.md`。
+
 ## 按传递加权的离线损失（20261202-transfer，commit `5a0a6c3`）
 
 - `transfer_check.py`：第 2 级留出轨迹（8192 条，第 16–36 步）上，用 20261202-e2e 的池（A–b、拼接池、BAR，$N\in\{50,10^3,10^4\}$，3 次建池）与 plug-in，同时算 $c^*$ 与把误差换成 $J_t(\widehat g-g)$ 后的 $c^*_J$，$J_t=\partial\hat x_0/\partial x_t$ 由 $\epsilon_\theta$ 的中心差分给出（fp32、关 TF32，对 VJP 的伴随检验相对误差 $\le8\times10^{-4}$）。
