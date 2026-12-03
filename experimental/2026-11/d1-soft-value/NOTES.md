@@ -2,6 +2,13 @@
 
 运行结果在研究文档仓库 `experiments/方向1/results/`：块 1 在 `S1-B1/<run_id>/`，块 2–7 在 `S1-run/<run_id>/`（`l2/analysis/`、`l3/analysis1/`、`gate_l3.json`、`classes_*.json`、各 `eval_c*.pt` 的逐轨迹标量）；远程原件在 n46 `~/run/dts/experiments/d1/`。块 1 的设定见 `block1.py` 文首，块 2–7 的规模与门槛见 `plan.py`，统计设计见 `analyze.py` 文首。
 
+## 新 tilt 池上的常数 κ 加权平均（20261203-kappatb，commit `c8b40a0`）
+
+- `e2e_kappatb_plan.py`：`kappa_mix` 的 $\widehat g_{\rm B}$ 改用 20261203-tiltbest 的新 tilt 池，$\kappa\in\{0,0.25,0.5,0.75\}$，$s$ 在类 1 取 {2, 4, 8}、类 3 取 {1, 2, 4}，base 子集与噪声 seed 同 20261203-kappa，文件 tag 以 `_tb` 结尾。采样命令按 $N$ 排序后轮流分给 8 个数组任务。端点组经 `D1_EXTRA` 补类 1 $\kappa=0$、$N=50$ 的 $s=1$ 与 $\kappa=0.75$、$N=50$ 的 $s=12.5$，类 3 $\kappa=0$、$N=50$ 的 $s=0.5$，补后最优 $s$ 都在网格内部。$\kappa=1$ 的样本与 20261202-scale 的 A–b 逐像素相同。
+- 各自最优 $s$ 下：FID→π* 从 $\kappa=0$ 到 0.75 在 6 组中单调下降，$\kappa=0.75$ 在 6 组都最小（类 3 $N=10^4$ 与 A–b 并列）。$\kappa=0$ 对 A–b 的差距比旧池大：类 1 为 +39.0、+11.6、+14.1（旧池 +27.1、+9.6、+11.4），类 3 为 +6.4、+4.7、+6.6（旧池 +5.0、+4.2、+4.8）。$\kappa=0.75$ 对新池 BAR 为 −3.7、−5.6、−3.5（类 1）与 +2.7、−1.0、−0.8（类 3），新减旧池在 −0.6 至 +1.8 之间。
+- 解读：新池更接近目标而 B–c 变差，单凭 tilt 池偏离 $\pi^*_0$ 解释不了 B–c 劣于 A–b；可能的原因是新池集中在高 reward 区域，按 $K_t/R$ 还原 base 时可用的低 reward 样本更少，未检验。
+- 结果汇报：研究文档仓库 `experiments/方向1/阶段1_端到端采样.md`「新 tilt 池上的加权平均」与 `results/S1-kappatb/20261203-kappatb/analysis/summary.md`。
+
 ## tilt 池按 A–b 最优 s 生成（20261203-tiltbest，commit `301dabb`）
 
 - `e2e_tiltbest_plan.py`：tilt 池由 A–b 以它在该 (类, $N$) 上的最优 $s$ 生成（类 1：8、4、8；类 3：2、2、4），base 子集与噪声 seed 同 20261202-e2e，新旧 tilt 池逐样本配对；`generate.py --scale 1` 与旧池逐位相同。在新池上跑拼接池与 BAR，$s$ 在类 1 取 {2, 4, 8}、类 3 取 {1, 2, 4}，端点组经 `D1_EXTRA` 补一格后最优 $s$ 都在网格内部。
