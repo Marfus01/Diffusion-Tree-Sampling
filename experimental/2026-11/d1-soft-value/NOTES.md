@@ -2,6 +2,15 @@
 
 运行结果在研究文档仓库 `experiments/方向1/results/`：块 1 在 `S1-B1/<run_id>/`，块 2–7 在 `S1-run/<run_id>/`（`l2/analysis/`、`l3/analysis1/`、`gate_l3.json`、`classes_*.json`、各 `eval_c*.pt` 的逐轨迹标量）；远程原件在 n46 `~/run/dts/experiments/d1/`。块 1 的设定见 `block1.py` 文首，块 2–7 的规模与门槛见 `plan.py`，统计设计见 `analyze.py` 文首。
 
+## 用 FK-SMC 构造 tilt 池（20261204-smcpool，commit `3bb7259`）
+
+- `smc_pool.py`：以 $\pi^*_0$ 为目标的 FK-SMC，$K=N$ 个粒子、同一 $N$ 子集上的 A–b。代码步 $i\le39$（timestep $>200$）twist 为 $\log\widehat M^A$（`estimate_core` 的 `log_m_lidar`，精确比值），proposal 漂移 $s\nabla\log\widehat M^A$；其后 twist 为 $\lambda r(\hat x^c_{0|t})$，漂移为其梯度（系数 1）；末步 $\sigma=0$，终点 twist 沿用 $x_1$ 处的值（$G_0\equiv1$）。增量 $\log f_{\rm new}-\log f+\log p/q$，$\log p/q=-\langle x'-\mu,\Delta\rangle/\sigma^2+\lVert\Delta\rVert^2/(2\sigma^2)$，ESS $<K/2$ 时 systematic 重采样（独立 CPU generator），状态 1–48 之外不重采样。噪声按 `generate.py` 的批次顺序预抽（seed $401+r$、shard $N$），`--kind ctl` 关闭重采样即无 SMC 对照，`--no-tail` 去掉 Tweedie 漂移后与旧池逐位相同。池文件含 `z`、`logp`、`log_w`（终点对数权重）与 `diag`（逐步 ESS、$\log\hat c$、增量方差、$\sigma^2\lVert g\rVert^2$、切换诊断、祖先编号、路径核对）。$N=10^4$ 每个池约 3 分钟，24 个单元（类、$r$、$s_{\rm build}$、smc/ctl）分 8 个数组任务共 1.76 卡时。
+- 原子质量：`downstream.py --tilt-mass smc` 读取 `log_w`，`kappa_mix` 的两套 B–c 权重乘 $m_i$（`estimators.kappa_mix(..., log_mass_tilt)`），`bar_mixture` 用合并池质量 $1/(2N)$、$m_i/2$ 进入权重与不动点（`estimators.union_log_mass`、`bar_log_z_mass`）；`concatenated` 始终等权。修正 $\kappa=0.75$ (b) 用 `--eta-key ..._w`（带质量的幂族拟合）加 `--tilt-mass smc`。
+- 核对：`smcpool_check.py path` 在存储轨迹的对照（类 1、$N=50$、$s=1$）上用完整 Gaussian 密度重算路径权重，无 Tweedie 漂移时相差 5.4e-7，含时 2.1e-3；`smcpool_check.py mass`（登录节点）质量取 $1/N$ 时 B–c、$\kappa=0.75$、BAR 与等权路径在 float64 下 ≤1e-11，float32 下 $N=10^3$ ≤1.7e-6（$N=50$ 的 B–c 梯度本身约 1e-4，float32 相对差到 2e-2），拆分原子不变，加权拟合 $\eta=1$ 的 $\log Z$ 与带质量 BAR 相差 ≤2.1e-7；72 个池的 telescoping ≤4.5e-13。`smc_toy.py`（登录节点单线程约 70 分钟）：4 维 Gaussian 链上 SMC 加权终点的均值误差随 $K=10^2,10^3,10^4$ 为 0.171、0.070、0.014（$s=1$）与 0.209、0.103、0.045（$s=4$），等权对照在 $s=4$ 停在 0.40–0.47。
+- `smcpool_fit.py`（登录节点）：每池的不加权幂族拟合 (a) 与带质量拟合 (b)、等权与带质量的 BAR $\log\widehat Z$、SMC 诊断，写 `fit/eta_fit.json`、`fit/pool_diag.json`；`smcpool_pooleval.py`：带质量的池级 FID→π*、log p 偏差、留出准确率与近重复（float32、无 TF32）。`e2e_smcpool_plan.py` 的 sample 阶段在同一任务内采样并 eval，1188 次采样 8 个任务共 19.5 卡时；`D1_EXTRA` 补点 70 组 × 3 次 3.8 卡时；`e2e_smcpool_analyze.py` 汇总。
+- 结果：SMC 池 log p 偏差 −0.21 至 +0.16、BAR $\log\widehat Z$ 偏差 ≤0.28，但 $t=40$ 的祖先家族有效数 1.6–33，$s_A^*$ 的 A 段权重方差为一阶预测的 18–680 倍；下游各配置在 SMC 池上普遍劣于旧池、新池与对照，BAR 仍不优于拼接池，B–c 对 A–b 的差距在类 1 为 +55 至 +90。
+- 结果汇报：研究文档仓库 `experiments/方向1/阶段1_端到端采样.md`「用 FK-SMC 构造 tilt 池」与 `results/S1-smcpool/20261204-smcpool/analysis/summary.md`。
+
 ## 幂族来源修正的零 GPU 诊断（20261203-diag，commit `3719a6d`）
 
 - `diag_source.py ess`：两类 × 新旧池 × $N\in\{50,10^3,10^4\}$ × 3 次建池，tilt 池上 $R^{-\hat\eta}$ 的 ESS，留出轨迹测试半前 512 条（第 16–36 步）与 `base_s201_shard4` 前向加噪查询（第 9、19、39 步）上 $K$、$KR^{-\hat\eta}$、$KR^{1-\hat\eta}$ 的 ESS 中位数与两套权重最大权重同一原子的比例，A–b 的 $K$、$KR$ 作对照。
