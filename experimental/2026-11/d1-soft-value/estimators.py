@@ -145,15 +145,28 @@ def weighted_average(g_a, var_a, g_b, var_b):
     return kappa[:, None] * g_a + (1 - kappa[:, None]) * g_b, kappa
 
 
-def kappa_mix(x, z_base, log_r_base, z_tilt, log_r_tilt, abar, kappa, eta=1.0):
+def kappa_mix(x, z_base, log_r_base, z_tilt, log_r_tilt, abar, kappa, eta=1.0, family='power', log_z=None):
     """kappa g_A + (1 - kappa) g_B with a constant kappa: A–b on the base pool and B–c on the tilt pool,
     each from its own kernel-logit matrix, so g_A is computed exactly as pool_gradient on the base pool.
 
-    g_B treats the tilt pool as drawn from q_1 ∝ p_0 R^eta and reweights it by p_0 / q_1 ∝ R^-eta, so its two
-    weight sets are w ∝ K R^-eta and w* ∝ K R^(1 - eta); Z_eta cancels in the self-normalisation. eta = 1 is
-    B–c bit for bit (-1.0 * log R is exact); eta = 0 passes no prior, so g_B is pool_gradient on the tilt pool."""
+    g_B treats the tilt pool as drawn from q_1 = p_0 d and reweights each tilt sample by p_0 / q_1 = 1 / d, so its
+    two weight sets are w ∝ K / d and w* ∝ K R / d, each self-normalised over the tilt pool.
+      family 'power':   q_1 ∝ p_0 R^eta, 1 / d ∝ R^-eta; Z_eta cancels.
+      family 'mixture': q_1 = (1 - eta) p_0 + eta pi*_0, d = 1 - eta + eta R / Z with Z = exp(log_z); d is affine
+                        in R, so Z does not cancel for 0 < eta < 1 (mixture_log_prior with alpha = 0, i.e.
+                        log d = logaddexp(log(1 - eta), log eta + log R - log Z)).
+    eta = 1 is B–c bit for bit in both families (prior -1.0 * log R; Z cancels in the mixture family there);
+    eta = 0 passes no prior, so g_B is pool_gradient on the tilt pool."""
     g_a = pool_gradient(x, z_base, log_r_base, abar)[0]
-    g_b = pool_gradient(x, z_tilt, log_r_tilt, abar, log_prior=None if eta == 0 else -eta * log_r_tilt)[0]
+    if eta == 0:
+        prior = None
+    elif family == 'power' or eta == 1:
+        prior = -eta * log_r_tilt
+    elif family == 'mixture':
+        prior = mixture_log_prior(log_r_tilt, 0.0, eta, log_z)
+    else:
+        raise ValueError(family)
+    g_b = pool_gradient(x, z_tilt, log_r_tilt, abar, log_prior=prior)[0]
     return kappa * g_a + (1 - kappa) * g_b
 
 

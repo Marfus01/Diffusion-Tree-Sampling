@@ -8,7 +8,8 @@ sample  x_prev = mu + sigma^2 s g_hat(x) + sigma z (the twisted proposal of 大�
         (estimators.mixture_log_prior / power_log_prior), its (eta, log Z) read from --eta-fit under --eta-key
         (eta_fit.py output). --force-eta and --force-log-z (a number or 'bar' for the BAR log Z_hat) override
         the fitted values for the endpoint checks. kappa_mix with --eta-fit (or --force-eta) reweights the tilt pool
-        in B–c by the fitted power-family eta (estimators.kappa_mix); without either it is B–c (eta = 1).
+        in B–c by the fitted source family of --eta-family (power: eta; mixture: eta and log Z, estimators.kappa_mix);
+        without either it is B–c (eta = 1).
         Pools: the base pool, or its subset of --pool-n samples (generate.subset_index with --pool-seed;
         lidar_2n uses the 2 --pool-n subset that contains it), and the whole tilt pool. Runs that share
         --seed share the initial and step noise. Writes uint8 images, log p(y | x0) under the guidance
@@ -76,12 +77,16 @@ def sample(args):
         zb, lrb, zt, lrt = pool_tensors(vars(args), dev)
         if args.config in UNION_CONFIGS:
             pools = est.Pools.build(zb, lrb, zt, lrt)
-    src_lp, kappa_eta = None, 1.0
+    src_lp, kappa_eta, kappa_log_z = None, 1.0, None
     if args.config == 'kappa_mix' and (args.eta_fit or args.force_eta is not None):
-        kappa_eta = (json.loads(Path(args.eta_fit).read_text())[args.eta_key]['pow']['eta']
-                     if args.force_eta is None else args.force_eta)
-        args.eta_used = kappa_eta
-        print(json.dumps({'eta': kappa_eta}), flush=True)
+        fam = {'power': 'pow', 'mixture': 'mix'}[args.eta_family]
+        fit = json.loads(Path(args.eta_fit).read_text())[args.eta_key][fam] if args.eta_fit else {}
+        kappa_eta = fit['eta'] if args.force_eta is None else args.force_eta
+        if args.eta_family == 'mixture':
+            kappa_log_z = (fit.get('log_z') if args.force_log_z is None else
+                           est.bar_log_z(lrb, lrt) if args.force_log_z == 'bar' else float(args.force_log_z))
+        args.eta_used, args.log_z_used = kappa_eta, kappa_log_z
+        print(json.dumps({'eta_family': args.eta_family, 'eta': kappa_eta, 'log_z': kappa_log_z}), flush=True)
     if args.config in ETA_CONFIGS:
         src_lp, eta, log_z = source_prior(args, pools)
         args.eta_used, args.log_z_used, args.bar_log_z = eta, log_z, pools.log_z
@@ -105,7 +110,8 @@ def sample(args):
                         elif args.config == 'concatenated':
                             g = est.pool_gradient(xf, pools.z, pools.log_r, diff.abar[i])[0]
                         elif args.config == 'kappa_mix':
-                            g = est.kappa_mix(xf, zb, lrb, zt, lrt, diff.abar[i], args.kappa, kappa_eta)
+                            g = est.kappa_mix(xf, zb, lrb, zt, lrt, diff.abar[i], args.kappa, kappa_eta,
+                                              args.eta_family, kappa_log_z)
                         elif args.config in ETA_CONFIGS:
                             g = est.pool_gradient(xf, pools.z, pools.log_r, diff.abar[i], log_prior=src_lp)[0]
                         elif args.config == 'weighted_average':
@@ -230,7 +236,7 @@ def evaluate(args):
                      'log_r_mean': float(log_r.mean()),
                      'log_r_ci': [float(log_r.mean()) - 1.96 * se, float(log_r.mean()) + 1.96 * se],
                      'scale': a.get('scale', 1.0), 'kappa': a.get('kappa'), 'eta_key': a.get('eta_key'), 'eta': a.get('eta_used'),
-                     'log_z_src': a.get('log_z_used'), **nn, **tgt})
+                     'log_z_src': a.get('log_z_used'), 'eta_family': a.get('eta_family'), **nn, **tgt})
         print(json.dumps({k: v for k, v in rows[-1].items() if k != 'heldout_correct'}), flush=True)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(rows, indent=1))
@@ -257,7 +263,8 @@ def main():
     ap.add_argument('--lam', type=float, default=1.0)
     ap.add_argument('--scale', type=float, default=1.0, help='coefficient s on the guidance term')
     ap.add_argument('--kappa', type=float, default=None, help='constant weight of A–b in kappa_mix')
-    ap.add_argument('--eta-fit', default=None, help='eta_fit.py parameter file (bar_mix_eta, bar_pow_eta; power-family eta for kappa_mix)')
+    ap.add_argument('--eta-fit', default=None, help='eta_fit.py parameter file (bar_mix_eta, bar_pow_eta; --eta-family fit for kappa_mix)')
+    ap.add_argument('--eta-family', choices=['power', 'mixture'], default='power', help='tilt-pool source family of kappa_mix')
     ap.add_argument('--eta-key', default=None, help='pool key in --eta-fit, c{class}_n{N}_r{r}_{old|new}')
     ap.add_argument('--force-eta', type=float, default=None)
     ap.add_argument('--force-log-z', default=None, help="a number, or 'bar' for the BAR log Z_hat")
