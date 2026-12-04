@@ -145,11 +145,15 @@ def weighted_average(g_a, var_a, g_b, var_b):
     return kappa[:, None] * g_a + (1 - kappa[:, None]) * g_b, kappa
 
 
-def kappa_mix(x, z_base, log_r_base, z_tilt, log_r_tilt, abar, kappa):
+def kappa_mix(x, z_base, log_r_base, z_tilt, log_r_tilt, abar, kappa, eta=1.0):
     """kappa g_A + (1 - kappa) g_B with a constant kappa: A–b on the base pool and B–c on the tilt pool,
-    each from its own kernel-logit matrix, so g_A is computed exactly as pool_gradient on the base pool."""
+    each from its own kernel-logit matrix, so g_A is computed exactly as pool_gradient on the base pool.
+
+    g_B treats the tilt pool as drawn from q_1 ∝ p_0 R^eta and reweights it by p_0 / q_1 ∝ R^-eta, so its two
+    weight sets are w ∝ K R^-eta and w* ∝ K R^(1 - eta); Z_eta cancels in the self-normalisation. eta = 1 is
+    B–c bit for bit (-1.0 * log R is exact); eta = 0 passes no prior, so g_B is pool_gradient on the tilt pool."""
     g_a = pool_gradient(x, z_base, log_r_base, abar)[0]
-    g_b = pool_gradient(x, z_tilt, log_r_tilt, abar, log_prior=-log_r_tilt)[0]
+    g_b = pool_gradient(x, z_tilt, log_r_tilt, abar, log_prior=None if eta == 0 else -eta * log_r_tilt)[0]
     return kappa * g_a + (1 - kappa) * g_b
 
 
