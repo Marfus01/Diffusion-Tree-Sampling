@@ -2,6 +2,14 @@
 
 运行结果在研究文档仓库 `experiments/方向1/results/`：块 1 在 `S1-B1/<run_id>/`，块 2–7 在 `S1-run/<run_id>/`（`l2/analysis/`、`l3/analysis1/`、`gate_l3.json`、`classes_*.json`、各 `eval_c*.pt` 的逐轨迹标量）；远程原件在 n46 `~/run/dts/experiments/d1/`。块 1 的设定见 `block1.py` 文首，块 2–7 的规模与门槛见 `plan.py`，统计设计见 `analyze.py` 文首。
 
+## 由两池数据估计 tilt 池来源的参数族（20261203-etafit，commit `67eb1e0`）
+
+- `eta_fit.py`：合并池（$N$ 个 base 子集样本与 $N$ 个 tilt 样本）上的 logistic 似然 $\mathrm{logit}\,P(y=1\mid z)=\log d(z)+\log\frac{1-\alpha}{\alpha}$ 估计 tilt 池来源 $q_1=p_{\theta,0}d$。混合族 $d=1-\eta+\eta R/Z$ 用 profile likelihood（201 点 $\eta$ 网格、有界 Brent 求 $\widehat\zeta(\eta)$、相邻两点间 Brent 加密），幂族 $d\propto R^\eta$ 用 Newton 法。36 个池（类 1、3，$N\in\{50,10^3,10^4\}$，3 次建池，旧池与 tilt-best 新池）在登录节点约 6 分钟。核对：混合族 $\eta=1$ 的 $\widehat\zeta$ 与 `bar_log_z` 相差 ≤1.1e-7，先验在 $\eta=1$ 与 BAR 逐位相同，两族在 $\eta=0$ 返回零向量。
+- `downstream.py --config bar_mix_eta / bar_pow_eta`：权重中的密度比换成 `estimators.mixture_log_prior` / `power_log_prior`，参数由 `--eta-fit` 按 `--eta-key` 读取；`--force-eta 1 --force-log-z bar` 与 `--force-eta 0` 的样本与 20261202-scale 的 BAR、拼接池（类 1，$N=50$，$s=4$，r0）逐像素相同。`e2e_etafit_plan.py` 的网格为两族 × 两池 × 3 个 $N$ × 3 次建池 × 两类，$s$ 在类 1 取 {2, 4, 8}、类 3 取 {1, 2, 4}，端点 10 组经 `D1_EXTRA` 补一格后最优 $s$ 都在网格内部。
+- 拟合：$\widehat\eta$ 混合族 0.14–0.77、幂族 0.06–0.38，新池都大于旧池；幂族似然在 $N\ge10^3$ 上高 8.8–689，分箱 log-odds 对 $\lambda r$ 近似线性，混合族的拟合曲线在 $\lambda r<-5$ 时近于常数。混合族 $\widehat\zeta$ 与 8×10⁴ 个 base 样本上的 $\log\overline R$（−2.86、−1.84）相差 ≤0.34，BAR 的 $\log\widehat Z$ 低 4.0–7.6。
+- 端到端（各自最优 $s$）：两族与同池拼接池的 FID→π* 相差 −0.6 至 +1.1，对 BAR 的优劣跟随拼接池（类 1 旧池 −18.1、−5.5、−3.9，类 3 $N=50$ +2.5、+1.6）；对 $\kappa=0.75$ 旧池持平或略好，新池类 1 $N\ge10^3$ 差 3.9–5.2。两族之间相差 ≤1.0、方向不一，似然高得多的幂族端到端不占优。
+- 结果汇报：研究文档仓库 `experiments/方向1/阶段1_端到端采样.md`「由两池数据估计 tilt 池来源的参数族」与 `results/S1-etafit/20261203-etafit/analysis/summary.md`。
+
 ## 新 tilt 池上的常数 κ 加权平均（20261203-kappatb，commit `c8b40a0`）
 
 - `e2e_kappatb_plan.py`：`kappa_mix` 的 $\widehat g_{\rm B}$ 改用 20261203-tiltbest 的新 tilt 池，$\kappa\in\{0,0.25,0.5,0.75\}$，$s$ 在类 1 取 {2, 4, 8}、类 3 取 {1, 2, 4}，base 子集与噪声 seed 同 20261203-kappa，文件 tag 以 `_tb` 结尾。采样命令按 $N$ 排序后轮流分给 8 个数组任务。端点组经 `D1_EXTRA` 补类 1 $\kappa=0$、$N=50$ 的 $s=1$ 与 $\kappa=0.75$、$N=50$ 的 $s=12.5$，类 3 $\kappa=0$、$N=50$ 的 $s=0.5$，补后最优 $s$ 都在网格内部。$\kappa=1$ 的样本与 20261202-scale 的 A–b 逐像素相同。
