@@ -2,6 +2,14 @@
 
 运行结果在研究文档仓库 `experiments/方向1/results/`：块 1 在 `S1-B1/<run_id>/`，块 2–7 在 `S1-run/<run_id>/`（`l2/analysis/`、`l3/analysis1/`、`gate_l3.json`、`classes_*.json`、各 `eval_c*.pt` 的逐轨迹标量）；远程原件在 n46 `~/run/dts/experiments/d1/`。块 1 的设定见 `block1.py` 文首，块 2–7 的规模与门槛见 `plan.py`，统计设计见 `analyze.py` 文首。
 
+## 按混合族 (η̂, Ẑ) 修正 B–c 后的常数 κ 加权平均（20261203-bcmix，commit `19e727e`）
+
+- `estimators.kappa_mix(..., eta, family='mixture', log_z)`：$\widehat g_{\rm B}$ 把 tilt 池当作来自 $q_1=(1-\eta)p_{\theta,0}+\eta\pi^*_0$，两套权重为 $K/d$ 与 $KR/d$，$d=1-\eta+\eta R/Z$；$d$ 是 $R$ 的仿射函数，$0<\eta<1$ 时 $Z$ 不消去，取 20261203-etafit 的联合 MLE $\widehat\zeta$，$\log d$ 用 `mixture_log_prior(log_r, 0, eta, log_z)`（logaddexp）计算。$\eta=1$ 时 $Z$ 消去，直接用 $-\log R$，与 B–c 逐位相同；$\eta=0$ 不加先验。`downstream.py --eta-family mixture` 读取 `mix` 的 $(\eta,\log Z)$，`--force-log-z bar` 取 base 子集与 tilt 池上的 BAR $\log\widehat Z$。
+- 核对：`kappa_check.py --eta-family mixture --eta-fit --eta-key` 在 c1 r0 旧池 $N=50$、新池 $N=10^4$，c3 r1 旧池 $N=50$、r0 新池 $N=10^3$ 上，$\eta=1$（BAR $\widehat Z$）与 B–c、$\eta=0$ 与 tilt 池 `pool_gradient`、$\eta=0$ 的 $\kappa=0.75$ 与 $0.75\,g_A+0.25\,g_{\rm tilt}$ 都逐位相同，拟合值处对 float64 显式权重与线性组合最大相对差 5.7e-6（幂族同时复核，≤4.9e-6）。调试作业中两族强制 $\eta=0$、$\kappa=0.75$ 的样本逐像素相同（类 1，旧池，$N=50$，$s=4$，r0），单个 2560 样本的采样 45 s。
+- `e2e_bcmix_plan.py` 调用 `e2e_bceta_plan.main('mixture')`，网格、seed、eval 与幂族相同，文件 tag 以 `_me_old` / `_me_tb` 结尾。上端点 16 组（与幂族相同）经 `D1_EXTRA` 补一格后最优 $s$ 都在网格内部。`e2e_bcmix_analyze.py` 汇总时把幂族修正（S1-bceta）、两族合并池（S1-etafit）一起列出。
+- 各自最优 $s$ 下（FID→π*，逐次建池差的均值）：修正 $\kappa=0.75$（混合族）减原 $\kappa=0.75$ 在类 1 为 −10.2、−3.0、−2.2（旧池）与 −5.3、−2.0、−0.2（新池），类 3 为 −0.5 至 −0.7；减同一组参数的合并池混合族在类 1 为 −10.9、−2.5、−1.0 与 −6.4、−6.7、−4.1，类 3 为 −0.7 至 +0.6；减幂族修正 $\kappa=0.75$ 的 12 组均值在 −0.2 至 +0.3。修正 B–c（混合族）减原 B–c 在类 1 新池 $N\ge10^3$ 为 +4.0、+10.4（幂族 +2.7、+5.2），其余 10 组为负。
+- 结果汇报：研究文档仓库 `experiments/方向1/阶段1_端到端采样.md`「按估出的 η 修正 B–c 后的加权平均」与 `results/S1-bcmix/20261203-bcmix/analysis/summary.md`。
+
 ## 按幂族 η̂ 修正 B–c 后的常数 κ 加权平均（20261203-bceta，commit `f3227fa`）
 
 - `estimators.kappa_mix(..., eta)`：$\widehat g_{\rm B}$ 把 tilt 池当作来自 $q_1\propto p_{\theta,0}R^\eta$，两套权重为 $K R^{-\eta}$ 与 $K R^{1-\eta}$，$\eta=1$ 即 B–c，$\eta=0$ 即 tilt 池上的 `pool_gradient`。`downstream.py --config kappa_mix --eta-fit --eta-key` 读取 20261203-etafit 的幂族 $\widehat\eta$（`--force-eta` 覆盖）。`kappa_check.py --eta`：$\eta=1$、$\eta=0$ 两端与 B–c、tilt 池 `pool_gradient` 逐位相同，$\widehat\eta$ 处对显式权重与 $\kappa=0.75$ 的线性组合最大相对差 ≤2.3e-5；强制 $\eta=1$、$\kappa=0.75$ 的样本与 20261203-kappa 的同设置样本逐像素相同（类 1，$N=50$，$s=4$，r0）。
