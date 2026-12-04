@@ -10,6 +10,10 @@ sample  x_prev = mu + sigma^2 s g_hat(x) + sigma z (the twisted proposal of 大�
         the fitted values for the endpoint checks. kappa_mix with --eta-fit (or --force-eta) reweights the tilt pool
         in B–c by the fitted source family of --eta-family (power: eta; mixture: eta and log Z, estimators.kappa_mix);
         without either it is B–c (eta = 1).
+        --tilt-mass smc takes the tilt pool as a weighted measure with the normalised masses m = softmax(log_w) stored
+        with SMC endpoints (smc_pool.py): kappa_mix multiplies both B–c weight sets by m, and bar_mixture uses the union
+        masses 1 / (2N) (base) and m / 2 (tilt) in the weights and in the BAR fixed point (estimators.bar_log_z_mass).
+        --force-uniform-mass runs that path with m = 1 / N (check against the equal-mass path).
         Pools: the base pool, or its subset of --pool-n samples (generate.subset_index with --pool-seed;
         lidar_2n uses the 2 --pool-n subset that contains it), and the whole tilt pool. Runs that share
         --seed share the initial and step noise. Writes uint8 images, log p(y | x0) under the guidance
@@ -27,6 +31,7 @@ eval    per sample file: held-out ConvNeXt accuracy for class y (main metric, wi
 """
 import argparse
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -58,6 +63,16 @@ def pool_tensors(args, dev):
     return zb, lrb, zt, lrt
 
 
+def tilt_log_mass(args, n_tilt, dev):
+    """log m [N_tilt] of the tilt atoms for --tilt-mass smc (None otherwise)."""
+    if args.get('tilt_mass') != 'smc':
+        return None
+    if args.get('force_uniform_mass'):
+        return torch.full((n_tilt,), -math.log(n_tilt), device=dev)
+    lw = torch.cat([torch.load(p, map_location='cpu')['log_w'] for p in args['tilt']]).double()
+    return torch.log_softmax(lw, 0).float().to(dev)
+
+
 def source_prior(args, pools):
     """(log prior [N] of the eta-family config, eta, log Z) from the fit file or the forced values."""
     family, fn = ETA_CONFIGS[args.config]
@@ -72,11 +87,18 @@ def sample(args):
     dev = 'cuda'
     diff = TFGDiffusion(args.model, args.ckpt, args.tfg, args.steps, dev)
     clf = Classifier(args.model, args.clf_kind, args.clf_path, args.tfg, args.preprocess, dev)
-    zb = lrb = pools = None
+    zb = lrb = pools = lmt = None
     if args.config in POOL_CONFIGS:
         zb, lrb, zt, lrt = pool_tensors(vars(args), dev)
+        lmt = tilt_log_mass(vars(args), 0 if zt is None else zt.shape[0], dev)
         if args.config in UNION_CONFIGS:
-            pools = est.Pools.build(zb, lrb, zt, lrt)
+            pools = est.Pools.build(zb, lrb, zt, lrt, solve_bar=lmt is None)
+    union_prior = None
+    if lmt is not None and args.config == 'bar_mixture':
+        log_mu = est.union_log_mass(pools.n_base, lmt)
+        args.mass_log_z = est.bar_log_z_mass(pools.log_r, log_mu, pools.alpha)
+        union_prior = log_mu + est.balance_log_prior(pools.log_r, pools.alpha, args.mass_log_z)
+        print(json.dumps({'mass_bar_log_z': args.mass_log_z}), flush=True)
     src_lp, kappa_eta, kappa_log_z = None, 1.0, None
     if args.config == 'kappa_mix' and (args.eta_fit or args.force_eta is not None):
         fam = {'power': 'pow', 'mixture': 'mix'}[args.eta_family]
@@ -111,7 +133,9 @@ def sample(args):
                             g = est.pool_gradient(xf, pools.z, pools.log_r, diff.abar[i])[0]
                         elif args.config == 'kappa_mix':
                             g = est.kappa_mix(xf, zb, lrb, zt, lrt, diff.abar[i], args.kappa, kappa_eta,
-                                              args.eta_family, kappa_log_z)
+                                              args.eta_family, kappa_log_z, lmt)
+                        elif union_prior is not None:
+                            g = est.pool_gradient(xf, pools.z, pools.log_r, diff.abar[i], log_prior=union_prior)[0]
                         elif args.config in ETA_CONFIGS:
                             g = est.pool_gradient(xf, pools.z, pools.log_r, diff.abar[i], log_prior=src_lp)[0]
                         elif args.config == 'weighted_average':
@@ -236,7 +260,8 @@ def evaluate(args):
                      'log_r_mean': float(log_r.mean()),
                      'log_r_ci': [float(log_r.mean()) - 1.96 * se, float(log_r.mean()) + 1.96 * se],
                      'scale': a.get('scale', 1.0), 'kappa': a.get('kappa'), 'eta_key': a.get('eta_key'), 'eta': a.get('eta_used'),
-                     'log_z_src': a.get('log_z_used'), 'eta_family': a.get('eta_family'), **nn, **tgt})
+                     'log_z_src': a.get('log_z_used'), 'eta_family': a.get('eta_family'), 'tilt_mass': a.get('tilt_mass'),
+                     'mass_bar_log_z': a.get('mass_log_z'), **nn, **tgt})
         print(json.dumps({k: v for k, v in rows[-1].items() if k != 'heldout_correct'}), flush=True)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(rows, indent=1))
@@ -268,6 +293,8 @@ def main():
     ap.add_argument('--eta-key', default=None, help='pool key in --eta-fit, c{class}_n{N}_r{r}_{old|new}')
     ap.add_argument('--force-eta', type=float, default=None)
     ap.add_argument('--force-log-z', default=None, help="a number, or 'bar' for the BAR log Z_hat")
+    ap.add_argument('--tilt-mass', choices=['equal', 'smc'], default='equal', help='atom masses of the tilt pool')
+    ap.add_argument('--force-uniform-mass', action='store_true')
     ap.add_argument('--target-ref', nargs='*', default=[], help='unguided base shards representing pi*_0 by weights (eval)')
     ap.add_argument('--n', type=int)
     ap.add_argument('--batch', type=int, default=256)

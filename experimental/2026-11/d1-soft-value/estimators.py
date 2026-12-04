@@ -64,6 +64,31 @@ def bar_log_z(log_r_base, log_r_tilt, tol=1e-12, max_iter=100_000):
     raise RuntimeError(f'BAR fixed point did not converge in {max_iter} iterations')
 
 
+def bar_log_z_mass(log_r, log_mu, alpha, tol=1e-12, max_iter=100_000):
+    """log Z_hat from the BAR fixed point with atom masses mu (sum 1) on the union, base rows first,
+    Z = sum_j mu_j R_j / (alpha + (1 - alpha) R_j / Z); alpha is the base share of the mass. With
+    mu_j = 1 / n and alpha = N0 / n this is bar_log_z. Solved on the CPU in float64 as bar_log_z;
+    the iteration starts at the mass-weighted mean of R over the union."""
+    log_r = log_r.detach().to('cpu', torch.float64)
+    log_mu = log_mu.detach().to('cpu', torch.float64)
+    log_a, log_1ma = math.log(alpha), math.log1p(-alpha)
+    log_z = torch.logsumexp(log_mu + log_r, 0).item()
+    for _ in range(max_iter):
+        new = torch.logsumexp(log_mu + log_r - torch.logaddexp(torch.full_like(log_r, log_a),
+                                                                log_1ma + log_r - log_z), 0).item()
+        if abs(new - log_z) < tol:
+            return new
+        log_z = new
+    raise RuntimeError(f'BAR fixed point did not converge in {max_iter} iterations')
+
+
+def union_log_mass(n_base, log_mass_tilt, alpha=0.5):
+    """log masses of the union measure alpha nu_A + (1 - alpha) nu_B, base rows first: alpha / N0 on each base
+    atom and (1 - alpha) m_i on tilt atom i, log_mass_tilt = log m (normalised)."""
+    lb = torch.full((n_base,), math.log(alpha / n_base), dtype=log_mass_tilt.dtype, device=log_mass_tilt.device)
+    return torch.cat([lb, math.log1p(-alpha) + log_mass_tilt])
+
+
 def balance_log_prior(log_r, alpha, log_z):
     """log of 1 / (alpha + (1 - alpha) R / Z): the mixture-pool density ratio p_0 / q_mix."""
     return -torch.logaddexp(torch.full_like(log_r, math.log(alpha)), math.log1p(-alpha) + log_r - log_z)
@@ -145,7 +170,8 @@ def weighted_average(g_a, var_a, g_b, var_b):
     return kappa[:, None] * g_a + (1 - kappa[:, None]) * g_b, kappa
 
 
-def kappa_mix(x, z_base, log_r_base, z_tilt, log_r_tilt, abar, kappa, eta=1.0, family='power', log_z=None):
+def kappa_mix(x, z_base, log_r_base, z_tilt, log_r_tilt, abar, kappa, eta=1.0, family='power', log_z=None,
+              log_mass_tilt=None):
     """kappa g_A + (1 - kappa) g_B with a constant kappa: A–b on the base pool and B–c on the tilt pool,
     each from its own kernel-logit matrix, so g_A is computed exactly as pool_gradient on the base pool.
 
@@ -156,7 +182,9 @@ def kappa_mix(x, z_base, log_r_base, z_tilt, log_r_tilt, abar, kappa, eta=1.0, f
                         in R, so Z does not cancel for 0 < eta < 1 (mixture_log_prior with alpha = 0, i.e.
                         log d = logaddexp(log(1 - eta), log eta + log R - log Z)).
     eta = 1 is B–c bit for bit in both families (prior -1.0 * log R; Z cancels in the mixture family there);
-    eta = 0 passes no prior, so g_B is pool_gradient on the tilt pool."""
+    eta = 0 passes no prior, so g_B is pool_gradient on the tilt pool.
+    log_mass_tilt (log m, normalised atom masses of a weighted tilt pool such as SMC endpoints) multiplies both weight
+    sets by m; None means equal masses."""
     g_a = pool_gradient(x, z_base, log_r_base, abar)[0]
     if eta == 0:
         prior = None
@@ -166,6 +194,9 @@ def kappa_mix(x, z_base, log_r_base, z_tilt, log_r_tilt, abar, kappa, eta=1.0, f
         prior = mixture_log_prior(log_r_tilt, 0.0, eta, log_z)
     else:
         raise ValueError(family)
+    if log_mass_tilt is not None:
+        log_mass_tilt = log_mass_tilt.to(log_r_tilt.dtype)
+        prior = log_mass_tilt if prior is None else prior + log_mass_tilt
     g_b = pool_gradient(x, z_tilt, log_r_tilt, abar, log_prior=prior)[0]
     return kappa * g_a + (1 - kappa) * g_b
 
