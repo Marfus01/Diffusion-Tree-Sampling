@@ -2,6 +2,13 @@
 
 运行结果在研究文档仓库 `experiments/方向1/results/`：块 1 在 `S1-B1/<run_id>/`，块 2–7 在 `S1-run/<run_id>/`（`l2/analysis/`、`l3/analysis1/`、`gate_l3.json`、`classes_*.json`、各 `eval_c*.pt` 的逐轨迹标量）；远程原件在 n46 `~/run/dts/experiments/d1/`。块 1 的设定见 `block1.py` 文首，块 2–7 的规模与门槛见 `plan.py`，统计设计见 `analyze.py` 文首。
 
+## 按幂族 η̂ 修正 B–c 后的常数 κ 加权平均（20261203-bceta，commit `f3227fa`）
+
+- `estimators.kappa_mix(..., eta)`：$\widehat g_{\rm B}$ 把 tilt 池当作来自 $q_1\propto p_{\theta,0}R^\eta$，两套权重为 $K R^{-\eta}$ 与 $K R^{1-\eta}$，$\eta=1$ 即 B–c，$\eta=0$ 即 tilt 池上的 `pool_gradient`。`downstream.py --config kappa_mix --eta-fit --eta-key` 读取 20261203-etafit 的幂族 $\widehat\eta$（`--force-eta` 覆盖）。`kappa_check.py --eta`：$\eta=1$、$\eta=0$ 两端与 B–c、tilt 池 `pool_gradient` 逐位相同，$\widehat\eta$ 处对显式权重与 $\kappa=0.75$ 的线性组合最大相对差 ≤2.3e-5；强制 $\eta=1$、$\kappa=0.75$ 的样本与 20261203-kappa 的同设置样本逐像素相同（类 1，$N=50$，$s=4$，r0）。
+- `e2e_bceta_plan.py`：$\kappa\in\{0,0.75\}$ × 旧池与新池 × $N\in\{50,10^3,10^4\}$ × 3 次建池 × 两类，$s$ 在类 1 取 {2, 4, 8}、类 3 取 {1, 2, 4}，文件 tag 以 `_pe_old` / `_pe_tb` 结尾。上端点 16 组经 `D1_EXTRA` 补一格（类 1 $s=12.5$，类 3 $s=8$）；类 1 $\kappa=0$、新池、$N=10^4$ 的最优仍在 $s=12.5$，卡时用尽未再补。`D1_EXTRA` 含逗号，须在环境中 export 后用 `--export=ALL` 提交，写进 `--export=` 的列表会在第一个逗号处截断。
+- 各自最优 $s$ 下（FID→π*，逐次建池差的均值）：修正 $\kappa=0.75$ 减原 $\kappa=0.75$ 在类 1 为 −10.2、−3.3、−2.3（旧池）与 −5.7、−1.8、−0.1（新池），类 3 为 −0.4 至 −0.8；减同一 $\widehat\eta$ 的合并池幂族在类 1 为 −10.0、−2.5、−1.0（旧池）与 −6.3、−7.0、−4.4（新池），类 3 为 −0.7 至 +0.6。类 1 上修正 $\kappa=0.75$ 在 6 组都最低（$N=50$ 旧池 33.8，其余配置不低于 43.8）。修正 B–c 减原 B–c 在类 1 旧池与 $N=50$ 新池为 −9.0 至 −14.5，类 1 新池 $N\ge10^3$ 为 +2.7、+5.2，类 3 为 −2.6 至 −5.8。
+- 结果汇报：研究文档仓库 `experiments/方向1/阶段1_端到端采样.md`「按估出的 η 修正 B–c 后的加权平均」与 `results/S1-bceta/20261203-bceta/analysis/summary.md`（`e2e_bceta_analyze.py`）。
+
 ## 由两池数据估计 tilt 池来源的参数族（20261203-etafit，commit `67eb1e0`）
 
 - `eta_fit.py`：合并池（$N$ 个 base 子集样本与 $N$ 个 tilt 样本）上的 logistic 似然 $\mathrm{logit}\,P(y=1\mid z)=\log d(z)+\log\frac{1-\alpha}{\alpha}$ 估计 tilt 池来源 $q_1=p_{\theta,0}d$。混合族 $d=1-\eta+\eta R/Z$ 用 profile likelihood（201 点 $\eta$ 网格、有界 Brent 求 $\widehat\zeta(\eta)$、相邻两点间 Brent 加密），幂族 $d\propto R^\eta$ 用 Newton 法。36 个池（类 1、3，$N\in\{50,10^3,10^4\}$，3 次建池，旧池与 tilt-best 新池）在登录节点约 6 分钟。核对：混合族 $\eta=1$ 的 $\widehat\zeta$ 与 `bar_log_z` 相差 ≤1.1e-7，先验在 $\eta=1$ 与 BAR 逐位相同，两族在 $\eta=0$ 返回零向量。
