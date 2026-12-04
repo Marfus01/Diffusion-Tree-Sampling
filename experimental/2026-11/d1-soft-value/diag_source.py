@@ -23,7 +23,7 @@ residual   Per class, tilt pool and replicate at N = 10^4: a seeded permutation 
                  source averaged on its own; the substitute replaces Q_j by
                  Q_j^R = sum_b Q_j(R in I_b) P_j( . | R in I_b), i.e. P_j atoms with weight Q_j(b) / #P_j(b).
            B:    nu = Q_j R^-eta (the B term of the current kappa = 0.75 estimator), substitute Q_j^R R^-eta.
-           Delta_j(x) = G_x(nu(Q_j)) - G_x(nu(Q_j^R)); S = RMS_x (Delta_A + Delta_B)/2, N_split = RMS_x
+           Steps 16 (control) and 19 (main) only. Delta_j(x) = G_x(nu(Q_j)) - G_x(nu(Q_j^R)); S = RMS_x (Delta_A + Delta_B)/2, N_split = RMS_x
            (Delta_A - Delta_B)/2, signal = sqrt((S^2 - N_split^2)_+), unit = RMS_x of the actual gradient G_x(nu(Q_j))
            averaged over j. A replicate passes at a step when the median ESS of the K and K R rows of every measure
            compared is >= 10, S >= 2 N_split and signal >= 0.1 unit, for both 8 and 16 bins; the pair of class and
@@ -56,6 +56,7 @@ BINS = [8, 16]
 N_FIT, N_HALF = 2000, 4000
 ALPHA = 0.5
 ESS_MIN, SIGNAL_MIN = 10.0, 0.1
+RES_STEPS = (16, 19)
 
 
 def abar_of_step(i, steps=50):
@@ -151,25 +152,6 @@ def run_ess(args, eta_fit):
     return res
 
 
-class Measure:
-    """A weighted endpoint measure: atoms z [n, d], log R [n], log atom weights [n]."""
-
-    def __init__(self, z, lr, logw):
-        self.z, self.lr, self.logw = z, lr, logw
-
-    @staticmethod
-    def cat(parts):
-        return Measure(torch.cat([p.z for p in parts]), torch.cat([p.lr for p in parts]),
-                       torch.cat([p.logw for p in parts]))
-
-    def grad_ess(self, x, a):
-        """G_x(nu) [Q, d] and the ESS of the K and K R rows [Q] each."""
-        lk = est.kernel_logits(x, self.z, a) + self.logw
-        l1 = lk + self.lr
-        g = est.c_t(a) * ((torch.softmax(l1, -1) - torch.softmax(lk, -1)) @ self.z)
-        return g, ess_vec(lk), ess_vec(l1)
-
-
 def bin_index(lr, edges):
     return torch.bucketize(lr, edges)
 
@@ -195,27 +177,46 @@ def rms(v):
 
 
 def compare(Q, P, qs, edges, eta, log_d, tag):
-    """Delta of both variants for the halves Q[j] = (z, log R, log weight) against the substitutes built on P[j]."""
+    """Delta of both variants for the halves Q[j] = (z, log R, log weight) against the substitutes built on P[j].
+
+    Each measure is (atom set, log atom weights) with atom set P, Q or PQ (P rows first); the kernel logits of an
+    atom set are computed once per query batch. The substitute of the mixture keeps the base half and its
+    Q^R half on the same P atoms, so their weights add. Kernel logits and gradients in float32."""
     out = {'bins': {}, 'steps': {}}
     meas = {}
     for j in 'AB':
         zp, lp = P[j]
         zq, lq, wq = Q[j]
         lwq = torch.log_softmax(wq, 0)
-        base_part = Measure(zp, lp, math.log(ALPHA / len(lp)) + log_d(lp))
-        meas[(j, 'P')] = Measure(zp, lp, torch.zeros_like(lp))
-        meas[(j, 'mix')] = Measure.cat([base_part, Measure(zq, lq, math.log(1 - ALPHA) + lwq + log_d(lq))])
-        meas[(j, 'B')] = Measure(zq, lq, lwq - eta * lq)
+        base_w = math.log(ALPHA / len(lp)) + log_d(lp)
+        m = {'P': ('P', torch.zeros_like(lp)),
+             'mix': ('PQ', torch.cat([base_w, math.log(1 - ALPHA) + lwq + log_d(lq)])),
+             'B': ('Q', lwq - eta * lq)}
         for nb in BINS:
             lw, lost, info = substitute_logw(lq, lwq, lp, edges[nb], nb)
             out['bins'][f'{j}{nb}'] = {**info, 'q_mass_lost': lost}
-            meas[(j, f'mixR{nb}')] = Measure.cat([base_part, Measure(zp, lp, math.log(1 - ALPHA) + lw + log_d(lp))])
-            meas[(j, f'BR{nb}')] = Measure(zp, lp, lw - eta * lp)
+            m[f'mixR{nb}'] = ('P', torch.logaddexp(base_w, math.log(1 - ALPHA) + lw + log_d(lp)))
+            m[f'BR{nb}'] = ('P', lw - eta * lp)
+        meas[j] = m
     for i, (a, x) in qs.items():
+        x = x.float()
         g, e0, e1 = {}, {}, {}
-        for k, m in meas.items():
-            g[k], e0[k], e1[k] = m.grad_ess(x, a)
-        st = {'abar': a, 'ess_med': {f'{k[0]}_{k[1]}': [float(e0[k].median()), float(e1[k].median())] for k in meas}}
+        for j in 'AB':
+            zp, lp = P[j]
+            zq, lq, _ = Q[j]
+            zp32, zq32 = zp.float(), zq.float()
+            L = {'P': est.kernel_logits(x, zp32, a), 'Q': est.kernel_logits(x, zq32, a)}
+            L['PQ'] = torch.cat([L['P'], L['Q']], 1)
+            LR = {'P': lp, 'Q': lq, 'PQ': torch.cat([lp, lq])}
+            for k, (aset, logw) in meas[j].items():
+                lk = L[aset] + logw.float()
+                l1 = lk + LR[aset].float()
+                dw = torch.softmax(l1, -1) - torch.softmax(lk, -1)
+                gk = dw[:, :len(lp)] @ zp32 + dw[:, len(lp):] @ zq32 if aset == 'PQ' else dw @ (zp32 if aset == 'P' else zq32)
+                key = (j, k)
+                g[key], e0[key], e1[key] = (est.c_t(a) * gk).double(), ess_vec(lk.double()), ess_vec(l1.double())
+            del L
+        st = {'abar': a, 'ess_med': {f'{k[0]}_{k[1]}': [float(e0[k].median()), float(e1[k].median())] for k in g}}
         for var in ('mix', 'B'):
             unit = 0.5 * (rms(g[('A', var)]) + rms(g[('B', var)]))
             st[var] = {'unit': unit, 'total_vs_P': [rms(g[(j, var)] - g[(j, 'P')]) / unit for j in 'AB']}
@@ -242,7 +243,7 @@ def compare(Q, P, qs, edges, eta, log_d, tag):
 
 
 def run_residual(args, eta_fit):
-    qs = queries(args.run)
+    qs = {i: v for i, v in queries(args.run).items() if i in RES_STEPS}
     tilt_dir = {'old': f'{args.prev}/tilt', 'new': f'{args.tiltbest}/tilt'}
     pairs = [(c, p) for c in CLASSES for p in ('new', 'old')]
     if args.only:
