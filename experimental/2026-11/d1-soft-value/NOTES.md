@@ -2,6 +2,14 @@
 
 运行结果在研究文档仓库 `experiments/方向1/results/`：块 1 在 `S1-B1/<run_id>/`，块 2–7 在 `S1-run/<run_id>/`（`l2/analysis/`、`l3/analysis1/`、`gate_l3.json`、`classes_*.json`、各 `eval_c*.pt` 的逐轨迹标量）；远程原件在 n46 `~/run/dts/experiments/d1/`。块 1 的设定见 `block1.py` 文首，块 2–7 的规模与门槛见 `plan.py`，统计设计见 `analyze.py` 文首。
 
+## 幂族来源修正的零 GPU 诊断（20261203-diag，commit `3719a6d`）
+
+- `diag_source.py ess`：两类 × 新旧池 × $N\in\{50,10^3,10^4\}$ × 3 次建池，tilt 池上 $R^{-\hat\eta}$ 的 ESS，留出轨迹测试半前 512 条（第 16–36 步）与 `base_s201_shard4` 前向加噪查询（第 9、19、39 步）上 $K$、$KR^{-\hat\eta}$、$KR^{1-\hat\eta}$ 的 ESS 中位数与两套权重最大权重同一原子的比例，A–b 的 $K$、$KR$ 作对照。
+- `diag_source.py residual`：$N=10^4$，2000 个 tilt 终点冻结幂族，其余分为 $Q_A,Q_B$（各 4000），独立参考 $P_A,P_B$ 为 `base_s201` shard 0–1、2–3，shard 4 按 $R^{\hat\eta}$ 加权分位点定 8、16 箱；混池（$\alpha=1/2$）与 B 项两种变体的 $\Delta_j=G(\nu(Q_j))-G(\nu(Q_j^R))$，第 16、19 步，另有 base 池按 $R^{\hat\eta}$ 加权的 null 对照。`diag_summary.py` 出表，ESS 门槛只计进入 $\Delta$ 的测度。
+- n46 登录节点的 `killtask` 守护进程约 2 分钟后 SIGTERM 多线程 python 进程；本批用 `--threads 1` 与 `OMP_NUM_THREADS=1`，(a) 5 分钟，(b) 18 分钟，峰值 RSS 3.9 GB。
+- 结果：来源权重 ESS 为池大小的 13.5%–90%（$N\ge10^3$）；查询核在第 22 步起 ESS ≤8，第 30 步起约 1，$KR^{-\hat\eta}$ 相对 $K$ 的 ESS 损失只在第 19 步及以前明显，且集中在类 1 新池。残差诊断 16 组都不过继续条件（$S/N_{\rm split}$ 最高 1.78）；类 1 新池两半 $\Delta$ 的 cos 为 0.49–0.52（第 16 步）、0.21–0.26（第 19 步），null 不超过 0.03。
+- 结果汇报：研究文档仓库 `experiments/方向1/results/S1-diag/20261203-diag/summary.md`。
+
 ## 按混合族 (η̂, Ẑ) 修正 B–c 后的常数 κ 加权平均（20261203-bcmix，commit `19e727e`）
 
 - `estimators.kappa_mix(..., eta, family='mixture', log_z)`：$\widehat g_{\rm B}$ 把 tilt 池当作来自 $q_1=(1-\eta)p_{\theta,0}+\eta\pi^*_0$，两套权重为 $K/d$ 与 $KR/d$，$d=1-\eta+\eta R/Z$；$d$ 是 $R$ 的仿射函数，$0<\eta<1$ 时 $Z$ 不消去，取 20261203-etafit 的联合 MLE $\widehat\zeta$，$\log d$ 用 `mixture_log_prior(log_r, 0, eta, log_z)`（logaddexp）计算。$\eta=1$ 时 $Z$ 消去，直接用 $-\log R$，与 B–c 逐位相同；$\eta=0$ 不加先验。`downstream.py --eta-family mixture` 读取 `mix` 的 $(\eta,\log Z)$，`--force-log-z bar` 取 base 子集与 tilt 池上的 BAR $\log\widehat Z$。
