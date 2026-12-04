@@ -8,8 +8,11 @@ Two choices of Z:
   a     mean R over the N base-subset samples of the pool (the data the estimator itself uses);
   b     mean R over the 8 x 10^4 base reference samples (log_z_base_set of eta_fit.json).
 Joint fit (eta, zeta) is read from eta_fit.json; its 95% interval is refined the same way on the profile
-zeta_hat(eta) of eta_fit.mix_zeta. l(eta = 0) = sum log sigma(+-c) does not depend on zeta, and the fixed-zeta
-maximum is at most the joint maximum, so whenever the joint interval contains 0 so does every fixed-Z one.
+zeta_hat(eta) of eta_fit.mix_zeta. For eta -> 0+ only eta e^-zeta is identified, so the joint profile stays near
+its maximum down to the eta where zeta_hat(eta) meets its lower bound min lambda r (about 1e-7 at N = 50) and drops
+to l(0) only there; the joint lower endpoint is then that eta, not a property of the data. l(eta = 0) =
+sum log sigma(+-c) does not depend on zeta and the fixed-zeta maximum is at most the joint maximum, so the
+likelihood-ratio statistic 2 (l_max - l(0)) against eta = 0 is never larger with Z fixed (loglik - loglik_eta0).
 Checks per pool: the log-likelihood at the stored (eta_hat, zeta_hat) reproduces the stored maximum (same data),
 and the fixed-zeta profile at zeta = zeta_hat of the joint fit returns the joint eta_hat and maximum.
 n_base_r_gt_half counts base-subset samples with R > 0.5; expected_r_gt_half is N times the fraction over the

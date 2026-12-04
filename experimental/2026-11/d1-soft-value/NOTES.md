@@ -9,6 +9,7 @@
 - 拟合：$\widehat\eta$ 混合族 0.14–0.77、幂族 0.06–0.38，新池都大于旧池；幂族似然在 $N\ge10^3$ 上高 8.8–689，分箱 log-odds 对 $\lambda r$ 近似线性，混合族的拟合曲线在 $\lambda r<-5$ 时近于常数。混合族 $\widehat\zeta$ 与 8×10⁴ 个 base 样本上的 $\log\overline R$（−2.86、−1.84）相差 ≤0.34，BAR 的 $\log\widehat Z$ 低 4.0–7.6。
 - 端到端（各自最优 $s$）：两族与同池拼接池的 FID→π* 相差 −0.6 至 +1.1，对 BAR 的优劣跟随拼接池（类 1 旧池 −18.1、−5.5、−3.9，类 3 $N=50$ +2.5、+1.6）；对 $\kappa=0.75$ 旧池持平或略好，新池类 1 $N\ge10^3$ 差 3.9–5.2。两族之间相差 ≤1.0、方向不一，似然高得多的幂族端到端不占优。
 - 结果汇报：研究文档仓库 `experiments/方向1/阶段1_端到端采样.md`「由两池数据估计 tilt 池来源的参数族」与 `results/S1-etafit/20261203-etafit/analysis/summary.md`。
+- `eta_fit_fixedz.py`（commit `a2a754a`）：混合族固定 $Z$，只对 $\eta$ 做一维 profile，$\widehat Z$ 取 $N$ 个 base 子集样本或 8×10⁴ 个 base 样本上 $R$ 的均值，与联合拟合并列，登录节点约 2 分钟。核对：固定 $\zeta$ 为联合 $\widehat\zeta$ 时 $\widehat\eta$ 与联合 MLE 相差 ≤2.6e-8。$N=50$ 时 95% 区间宽度 0.24–0.52（联合 0.35–0.63），对 $\eta=0$ 的似然比检验三种做法在同样 7 个池上拒绝。联合区间在 $\eta\to0^+$ 的下端由 $\zeta$ 的下界决定（见文首）。结果在 `results/S1-etafit/20261203-etafit/fit/eta_fit_fixedZ.json` 与 `fixedZ_summary.md`。
 
 ## 新 tilt 池上的常数 κ 加权平均（20261203-kappatb，commit `c8b40a0`）
 
