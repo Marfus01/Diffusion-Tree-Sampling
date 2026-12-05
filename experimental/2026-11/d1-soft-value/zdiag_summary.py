@@ -14,7 +14,7 @@ D_pair = mean_i L(g_ii) - mean_{i != j} L(g_ij), row effect_i = mean_j L(g_ij) -
 Item 4: B(v) = E[R <v, S - g_ref>]; v = g_ref / ||g_ref|| reported as B / E[R ||g_ref||]; v_c = e_c / ||e_c||,
 e_c = g_c - g_ref, reported as rho_c = B(v_c) / E[R ||e_c||] (1: the chain moments move from g_ref by all of g_c's
 deviation along it, 0: none of it).
-Usage: python zdiag_summary.py --inputs c1_new.pt ... --json zdiag.json --md tables.md [--n-boot 2000]
+Usage: python zdiag_summary.py --inputs <all .pt> --json zdiag.json --md tables.md [--n-boot 2000]
 """
 import argparse
 import json
@@ -85,6 +85,34 @@ def ratio_ci(num, den, idx):
     bs = (num[:, idx].mean(2) / den[:, idx].mean(2)).mean(0)
     return {'mean': float(point.mean()), 'lo': float(np.quantile(bs, .025)), 'hi': float(np.quantile(bs, .975)),
             'per_rep': point.tolist()}
+
+
+def merge(parts):
+    """One (class, pool) from the zdiag_audit.py files of its size and step subsets. Checks: maxima of the
+    deviations, conjunction of the boolean checks, the overlap counts of the file that ran them."""
+    d = {k: parts[0][k] for k in ('meta', 'R', 'abar')}
+    for k in ('fits', 'gram', 'names', 'union', 'ess', 'ref_ess'):
+        d[k] = {}
+        for p in parts:
+            for kk, v in p[k].items():
+                if k == 'ref_ess':
+                    d[k].setdefault(kk, {}).update(v)
+                else:
+                    d[k][kk] = v
+    d['checks'] = {}
+    for p in parts:
+        for k, v in p['checks'].items():
+            if k == 'overlap':
+                d['checks'][k] = v
+            elif isinstance(v, dict):
+                dd = d['checks'].setdefault(k, {})
+                for kk, x in v.items():
+                    dd[kk] = max(dd.get(kk, 0.0), x)
+            elif isinstance(v, bool):
+                d['checks'][k] = d['checks'].get(k, True) and v
+            else:
+                d['checks'][k] = max(d['checks'].get(k, 0.0), v)
+    return d
 
 
 def analyse(d, n_boot, rng):
@@ -340,12 +368,16 @@ def main():
     ap.add_argument('--seed', type=int, default=0)
     args = ap.parse_args()
     rng = np.random.default_rng(args.seed)
-    res = []
+    groups = {}
     for p in args.inputs:
         d = torch.load(p, map_location='cpu')
-        res.append(analyse(d, args.n_boot, rng))
-        res[-1]['meta'] = {'file': p, 'seconds': d['meta']['seconds'], 'maxrss_gb': d['meta']['maxrss_gb']}
-        del d
+        groups.setdefault((d['meta']['class'], d['meta']['pool']), []).append((p, d))
+    res = []
+    for (c, pool), parts in sorted(groups.items()):
+        res.append(analyse(merge([d for _, d in parts]), args.n_boot, rng))
+        res[-1]['meta'] = {'files': [p for p, _ in parts], 'seconds': sum(d['meta']['seconds'] for _, d in parts),
+                           'maxrss_gb': max(d['meta']['maxrss_gb'] for _, d in parts)}
+        del parts
     Path(args.json).write_text(json.dumps(res, indent=1))
     Path(args.md).write_text('\n'.join(tables(res)) + '\n')
 

@@ -1,7 +1,10 @@
 """Zero-NFE diagnostics S1-zdiag, items 1, 3 and 4 (fixed-query audit, cross pairing of the three pool sets, chain
 residual against a large base reference). CPU only, existing pools, stored trajectories and the frozen etafit fits.
 
-One process handles one (class, tilt pool) and writes per-query raw numbers; zdiag_summary.py aggregates them.
+One process handles one (class, tilt pool) and a subset of pool sizes and steps (--sizes, --steps) and writes
+per-query raw numbers; zdiag_summary.py merges the files of a (class, pool) and aggregates them. The login node of
+n46 terminates python processes after a few minutes, so a full (class, pool) is split into processes of about two
+minutes each.
 
 Queries: the test split (odd trajectory index) of traj_s301 shards 0-1, the first --n-query (512, as in
 diag_source.py), at the stored steps 16, 19, 22, with their transition score S = S_X(Y) and R = R(Z_0); plus the
@@ -163,6 +166,8 @@ def main():
     ap.add_argument('--n-check', type=int, default=64)
     ap.add_argument('--sizes', default=','.join(map(str, SIZES)))
     ap.add_argument('--reps', default=','.join(map(str, REPS)))
+    ap.add_argument('--steps', default='fwd9,traj16,traj19,traj22,traj26,traj30,traj36',
+                    help='query steps of this process; the ESS-only steps 26, 30, 36 run at N = 10^4 only')
     ap.add_argument('--skip-overlap', action='store_true')
     args = ap.parse_args()
     torch.set_num_threads(1)
@@ -177,13 +182,15 @@ def main():
     a9, x9 = fwd_queries(args.run)[FWD_STEP]
     queries = {f'traj{i}': tq[i] for i in MAIN_STEPS + ESS_STEPS}
     queries[f'fwd{FWD_STEP}'] = (a9, x9[:args.n_query], None)
-    main_keys = [f'fwd{FWD_STEP}'] + [f'traj{i}' for i in MAIN_STEPS]
+    steps = args.steps.split(',')
+    main_keys = [k for k in [f'fwd{FWD_STEP}'] + [f'traj{i}' for i in MAIN_STEPS] if k in steps]
+    ess_keys = [f'traj{i}' for i in ESS_STEPS if f'traj{i}' in steps]
 
     parts = [load(f'{args.run}/l2/base_s201_shard{k}.pt', c) for k in range(5)]
     z_ref, lr_ref = torch.cat([p[0] for p in parts]), torch.cat([p[1] for p in parts])
     del parts
     ref = {}
-    for key in [f'traj{i}' for i in MAIN_STEPS + ESS_STEPS]:
+    for key in [k for k in main_keys + ess_keys if k.startswith('traj')]:
         a, x, _ = queries[key]
         L = est.kernel_logits(x, z_ref, a)
         ref[key] = {}
@@ -222,7 +229,7 @@ def main():
             pools[r] = {'z': z, 'lr': lr, 'eta': eta, 'log_z': log_z, 'priors': priors,
                         'bd_prior': est.mixture_log_prior(lt, 0.0, eta, log_z)}
             out['fits'][f'n{n}_r{r}'] = {'eta': eta, 'log_z': log_z, 'bar_log_z': bar_log_z}
-        for key in main_keys + ([f'traj{i}' for i in ESS_STEPS] if n == max(sizes) else []):
+        for key in main_keys + (ess_keys if n == SIZES[-1] else []):
             a, x, s = queries[key]
             ct = est.c_t(a)
             vec, names = [], []
