@@ -63,7 +63,9 @@ def matched_copy(idx, bins, avail, rng):
 
 
 def cdist(a, b):
-    return torch.cdist(torch.from_numpy(a), torch.from_numpy(b), compute_mode='use_mm_for_euclid_dist').clamp_min(0).numpy()
+    """Euclidean distances [len(a), len(b)] of float32 rows through one matmul."""
+    d2 = (a * a).sum(1)[:, None] + (b * b).sum(1)[None] - 2 * a @ b.T
+    return np.sqrt(np.maximum(d2, 0))
 
 
 def nearest(a, b):
@@ -80,19 +82,22 @@ def neff(j, w, n):
 def kth_radius(f):
     d = cdist(f, f)
     np.fill_diagonal(d, np.inf)
-    return np.sort(d, 1)[:, K_PR - 1]
+    return np.partition(d, K_PR - 1, 1)[:, K_PR - 1]
 
 
-def proximity(z, w, f_b, f_bp, rng):
-    """A, its bootstrap interval and the occupancy of the weighted atoms z against B (features f_b) and copies f_bp."""
+def proximity(z, w, f_b, f_bp, rng=None):
+    """A, its bootstrap interval (with rng) and the occupancy of the weighted atoms z against B (features f_b) and
+    copies f_bp."""
     d_b, j_b = nearest(z, f_b)
     near_bp = [nearest(z, f) for f in f_bp]
     d_bp = np.mean([d for d, _ in near_bp], 0)
     a = d_bp - d_b
-    idx = rng.integers(len(z), size=(N_BOOT, len(z)))
-    boot = (w[idx] * a[idx]).sum(1) / w[idx].sum(1)
-    return {'A': float(w @ a), 'A_unw': float(a.mean()), 'A_rel': float(w @ a / (w @ d_bp)),
-            'ci': [float(np.quantile(boot, 0.025)), float(np.quantile(boot, 0.975))],
+    out = {}
+    if rng is not None:
+        idx = rng.integers(len(z), size=(N_BOOT, len(z)))
+        boot = (w[idx] * a[idx]).sum(1) / w[idx].sum(1)
+        out['ci'] = [float(np.quantile(boot, 0.025)), float(np.quantile(boot, 0.975))]
+    return {**out, 'A': float(w @ a), 'A_unw': float(a.mean()), 'A_rel': float(w @ a / (w @ d_bp)),
             'd_b': float(w @ d_b), 'd_bp': float(w @ d_bp),
             'neff': neff(j_b, w, len(f_b)), 'neff_bp': float(np.mean([neff(j, w, len(f_b)) for _, j in near_bp])),
             'neff_unw': neff(j_b, np.full(len(z), 1 / len(z)), len(f_b))}
@@ -105,11 +110,12 @@ def null_summary(null):
             'neff_bp': float(np.mean([q['neff_bp'] for q in null]))}
 
 
-def coverage(g, w, y):
-    """(weighted precision, precision, recall) of the generated atoms g (weights w) against the reference y."""
+def coverage(g, w, y, r_g, r_y):
+    """(weighted precision, precision, recall) of the generated atoms g (weights w, k-NN radii r_g) against the
+    reference y (radii r_y)."""
     d = cdist(g, y)
-    in_y = (d <= kth_radius(y)[None]).any(1)
-    in_g = (d <= kth_radius(g)[:, None]).any(0)
+    in_y = (d <= r_y[None]).any(1)
+    in_g = (d <= r_g[:, None]).any(0)
     return float(w @ in_y), float(in_y.mean()), float(in_g.mean())
 
 
@@ -175,15 +181,15 @@ def main():
 
     def lib_feat(space, idx):
         if space == 'pix':
-            return lib_pix[idx].astype(np.float64) / 127.5 - 1
-        return feats[space][idx].astype(np.float64)
+            return lib_pix[idx].astype(np.float32) / 127.5 - 1
+        return feats[space][idx]
 
     def pool_feat(space, pool, c, r, n):
         if space == 'pix':
-            return pools_pix[pool, c, r, n][0].astype(np.float64) / 127.5 - 1
-        return pools[space, pool, c, r, n].astype(np.float64)
+            return pools_pix[pool, c, r, n][0].astype(np.float32) / 127.5 - 1
+        return pools[space, pool, c, r, n]
 
-    scale = {'cnx': 1.0, 'inc': 1.0, 'pix': 1 / np.sqrt(lib_pix.shape[1])}
+    scale = {'cnx': 1.0, 'inc': 1.0, 'pix': np.float32(1 / np.sqrt(lib_pix.shape[1]))}
     rows, half_rows, setup = [], [], []
     for c in CLASSES:
         lr = logp[:, c]
@@ -221,15 +227,17 @@ def main():
                     f_bp = [lib_feat(space, x) * sc for x in bp]
                     nulls = [(lib_feat(space, x[:n]) * sc, lib_feat(space, x[n:]) * sc) for x in draws]
                     w_eq = np.full(n, 1 / n)
-                    null = [proximity(xm, w_eq, f_b, f_bp, rng) for xm, _ in nulls]
-                    null_cov = [coverage(xm, w_eq, ym) for xm, ym in nulls]
+                    r_y = [kth_radius(ym) for _, ym in nulls]
+                    null = [proximity(xm, w_eq, f_b, f_bp) for xm, _ in nulls]
+                    null_cov = [coverage(xm, w_eq, ym, kth_radius(xm), ry) for (xm, ym), ry in zip(nulls, r_y)]
                     null_sum = {**null_summary(null), 'prec': float(np.mean([q[1] for q in null_cov])),
                                 'rec': float(np.mean([q[2] for q in null_cov]))}
                     for pool in POOLS:
                         z = pool_feat(space, pool, c, r, n) * sc
                         w = torch.softmax(torch.from_numpy(pools_pix[pool, c, r, n][1]), 0).numpy()
                         prox = proximity(z, w, f_b, f_bp, rng)
-                        cov = np.array([coverage(z, w, ym) for _, ym in nulls]).mean(0)
+                        r_z = kth_radius(z)
+                        cov = np.array([coverage(z, w, ym, r_z, ry) for (_, ym), ry in zip(nulls, r_y)]).mean(0)
                         rows.append({'space': space, 'class': c, 'pool_n': n, 'rep': r, 'pool': pool,
                                      'ess_qplus': float(1 / (w * w).sum()), **prox,
                                      'prec_w': float(cov[0]), 'prec': float(cov[1]), 'rec': float(cov[2]),
@@ -240,7 +248,7 @@ def main():
                     zh = lib_feat(space, h_idx) * sc
                     wh = torch.softmax(torch.from_numpy(lr[h_idx]), 0).numpy()
                     w_h = np.full(len(h_idx), 1 / len(h_idx))
-                    null_h = [proximity(lib_feat(space, x) * sc, w_h, f_s, f_sp, rng) for x in draws_h]
+                    null_h = [proximity(lib_feat(space, x) * sc, w_h, f_s, f_sp) for x in draws_h]
                     half_rows.append({'space': space, 'class': c, 'pool_n': n, 'rep': r,
                                       'ess_qplus': float(1 / (wh * wh).sum()), **proximity(zh, wh, f_s, f_sp, rng),
                                       'null': null_summary(null_h)})
