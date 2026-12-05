@@ -126,8 +126,8 @@ def frechet(mu1, cov1, mu2, cov2):
 
 def feature_checks(feats, logp, pools_logit, pools_inc, pooleval):
     rows = {(x['class'], x['rep'], x['pool_n'], x['pool']): x for x in json.loads(Path(pooleval).read_text())}
-    inc = feats['lib_inc'].astype(np.float64)
-    pred = feats['lib_logit'].argmax(1)
+    inc = feats['inc'].astype(np.float64)
+    pred = feats['logit'].argmax(1)
     out = []
     for c in CLASSES:
         w = torch.softmax(torch.from_numpy(logp[:, c]), 0).numpy()
