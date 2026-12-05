@@ -18,6 +18,22 @@ def trio(vals, fmt):
 def main():
     d = json.load(open(sys.argv[1]))
     rows = {(x['space'], x['class'], x['pool'], x['pool_n'], x['rep']): x for x in d['rows']}
+    print('\n#### 主表：超额亲近、占用与覆盖\n')
+    print('超额 = $(A_r-A_{\\rm null})/\\bar d\'$；「高于 null」为 $A_r$ 的 95% 区间下端高于 null 97.5% 分位的建池次数；'
+          '占用为 $q^+$ 经 $B_r$ 与经 $B\'_r$ 划分的有效原子数；recall 与 prec 后为同规模 $\\widehat\\pi^*$ 样本的 null。\n')
+    print('| 特征 | 类 | 池 | $N$ | 超额 | 高于 null | 占用 $B_r$ / $B\'_r$ | recall / null | prec（$q^+$）/ null |')
+    print('| --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+    for space in SPACE_NAME:
+        for c in CLASSES:
+            for pool in POOLS:
+                for n in SIZES:
+                    xs = [rows[space, c, pool, n, r] for r in REPS]
+                    above = sum(x['ci'][0] > x['null']['A'][2] for x in xs)
+                    print(f'| {space} | {c} | {pool} | {n} '
+                          f'| {trio([(x["A"] - x["null"]["A"][0]) / x["d_bp"] for x in xs], "+.3f")} | {above}/3 '
+                          f'| ' + ' · '.join(f'{x["neff"]:.1f}/{x["neff_bp"]:.1f}' for x in xs)
+                          + ' | ' + ' · '.join(f'{x["rec"]:.2f}/{x["null"]["rec"]:.2f}' for x in xs)
+                          + ' | ' + ' · '.join(f'{x["prec_w"]:.2f}/{x["null"]["prec"]:.2f}' for x in xs) + ' |')
     for space in SPACE_NAME:
         print(f'\n#### {SPACE_NAME[space]}\n')
         print('| 类 | 池 | $N$ | ESS($q^+$) | $A_r/\\bar d\'$ | $A_r$ 95% 区间 | null $A/\\bar d\'$ | $A_r$（等权 $q_r$）/$\\bar d\'$ '
