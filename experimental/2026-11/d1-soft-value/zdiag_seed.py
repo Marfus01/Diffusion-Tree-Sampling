@@ -23,8 +23,10 @@ For a tilt pool q_r (equal masses) with q+_r = softmax(lambda r) over its atoms,
 Feature spaces: cnx (held-out ConvNeXt-tiny pooled feature), inc (Inception pool3), pix (RMS pixel distance after the
 uint8 round trip, images in [-1, 1]); the guidance ResNet-18, which built the pools, is not used.
 Checks: half: B_r split by a seeded permutation into a seed half S and a held-out half H; H with q+ weights replaces the
-tilt pool and S, with its own matched copies (from the library minus B_r), replaces B_r; A, neff and neff_bp should
-match the no-attachment case. feats: FID->pi* and held-out accuracy of the old and new pools and the target accuracy
+tilt pool and S, with its own matched copies (from the library minus B_r), replaces B_r; its null draws n/2 atoms
+proportional to R from the library minus B_r and the copies of S. H is independent of S, so A should fall in the null
+range and neff should match neff_bp. The null A is not zero in general: it is conditional on the realised B_r and
+B'_r, and the tilt-pool A is read against the null of the same (class, N, r). feats: FID->pi* and held-out accuracy of the old and new pools and the target accuracy
 recomputed from the stored features, against smcpool_pooleval's pooleval.json.
 Output: <out> JSON with one row per (feature, class, N, r, pool), the half-split rows and the feature checks.
 Usage: python zdiag_seed.py --run <S1-run root> --prev <S1-e2e root> --tiltbest <S1-tiltbest root> --feats <feats.npz>
@@ -94,6 +96,13 @@ def proximity(z, w, f_b, f_bp, rng):
             'd_b': float(w @ d_b), 'd_bp': float(w @ d_bp),
             'neff': neff(j_b, w, len(f_b)), 'neff_bp': float(np.mean([neff(j, w, len(f_b)) for _, j in near_bp])),
             'neff_unw': neff(j_b, np.full(len(z), 1 / len(z)), len(f_b))}
+
+
+def null_summary(null):
+    a = [q['A'] for q in null]
+    return {'A': [float(np.mean(a)), float(np.quantile(a, 0.025)), float(np.quantile(a, 0.975))],
+            'A_rel': float(np.mean([q['A_rel'] for q in null])), 'neff': float(np.mean([q['neff'] for q in null])),
+            'neff_bp': float(np.mean([q['neff_bp'] for q in null]))}
 
 
 def coverage(g, w, y):
@@ -198,6 +207,11 @@ def main():
                 perm = rng.permutation(n)
                 s_idx, h_idx = b[perm[:n // 2]], b[perm[n // 2:]]
                 sp = [matched_copy(s_idx, bins, not_b, rng) for _ in range(N_COPIES)]
+                avail_h = not_b.copy()
+                avail_h[np.concatenate(sp)] = False
+                cand_h = np.flatnonzero(avail_h)
+                p_h = torch.softmax(torch.from_numpy(lr[cand_h]), 0).numpy()
+                draws_h = [rng.choice(cand_h, len(h_idx), replace=False, p=p_h) for _ in range(N_NULL)]
                 setup.append({'class': c, 'pool_n': n, 'rep': r, 'B': b.tolist(), 'bin_counts': np.bincount(
                     bins[b], minlength=len(BIN_Q) + 1).tolist(), 'overlap_bp_pairs': [len(np.intersect1d(bp[i], bp[j]))
                                                                                        for i in range(N_COPIES) for j in range(i + 1, N_COPIES)]})
@@ -209,13 +223,7 @@ def main():
                     w_eq = np.full(n, 1 / n)
                     null = [proximity(xm, w_eq, f_b, f_bp, rng) for xm, _ in nulls]
                     null_cov = [coverage(xm, w_eq, ym) for xm, ym in nulls]
-                    null_sum = {'A': [float(np.mean([q['A'] for q in null])),
-                                      float(np.quantile([q['A'] for q in null], 0.025)),
-                                      float(np.quantile([q['A'] for q in null], 0.975))],
-                                'A_rel': float(np.mean([q['A_rel'] for q in null])),
-                                'neff': float(np.mean([q['neff'] for q in null])),
-                                'neff_bp': float(np.mean([q['neff_bp'] for q in null])),
-                                'prec': float(np.mean([q[1] for q in null_cov])),
+                    null_sum = {**null_summary(null), 'prec': float(np.mean([q[1] for q in null_cov])),
                                 'rec': float(np.mean([q[2] for q in null_cov]))}
                     for pool in POOLS:
                         z = pool_feat(space, pool, c, r, n) * sc
@@ -231,8 +239,11 @@ def main():
                     f_sp = [lib_feat(space, x) * sc for x in sp]
                     zh = lib_feat(space, h_idx) * sc
                     wh = torch.softmax(torch.from_numpy(lr[h_idx]), 0).numpy()
+                    w_h = np.full(len(h_idx), 1 / len(h_idx))
+                    null_h = [proximity(lib_feat(space, x) * sc, w_h, f_s, f_sp, rng) for x in draws_h]
                     half_rows.append({'space': space, 'class': c, 'pool_n': n, 'rep': r,
-                                      'ess_qplus': float(1 / (wh * wh).sum()), **proximity(zh, wh, f_s, f_sp, rng)})
+                                      'ess_qplus': float(1 / (wh * wh).sum()), **proximity(zh, wh, f_s, f_sp, rng),
+                                      'null': null_summary(null_h)})
                 print(json.dumps({'class': c, 'pool_n': n, 'rep': r, 'seconds': time.time() - t0}), flush=True)
     checks = feature_checks(feats, logp, {k[1:]: v for k, v in pools.items() if k[0] == 'logit'},
                             {k[1:]: v for k, v in pools.items() if k[0] == 'inc'}, args.pooleval)
