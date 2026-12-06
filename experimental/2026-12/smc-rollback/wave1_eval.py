@@ -38,6 +38,19 @@ def psd_sqrt(cov):
     return (U * ev.clamp(min=0).sqrt()) @ U.T
 
 
+def gauss_k(a, b, sigma=10.0):
+    """The CMMD kernel of eval_cifar.cmmd."""
+    gamma = 1.0 / (2 * sigma ** 2)
+    return torch.exp(-gamma * ((a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2 * a @ b.T))
+
+
+def cmmd_yy(x, y, kyy_mean, scale=1000.0):
+    """eval_cifar.cmmd on y's device, with the reference term mean k(y, y) given: it is fixed per reference set and,
+    for 5000 references and 1000 samples, costs four times the two sample terms."""
+    x = x.to(y.device)
+    return float(scale * (gauss_k(x, x).mean() + kyy_mean - 2 * gauss_k(x, y).mean()))
+
+
 def fid_eigh(mu_r, sqrt_r, tr_r, f):
     mu = f.mean(0)
     cov = torch.as_tensor(np.cov(f, rowvar=False), dtype=torch.float64, device='cuda')
@@ -47,10 +60,10 @@ def fid_eigh(mu_r, sqrt_r, tr_r, f):
 
 class Evaluator:
     def __init__(self, args, dev='cuda'):
-        from eval.eval_cifar import cmmd, clip_diversity, clip_embeddings, inception_features, processed_batches
+        from eval.eval_cifar import clip_diversity, clip_embeddings, inception_features, processed_batches
         from pytorch_fid.inception import InceptionV3
         from transformers import CLIPModel, CLIPProcessor, ConvNextForImageClassification, ConvNextImageProcessor
-        self.f = dict(cmmd=cmmd, clip_diversity=clip_diversity, clip_embeddings=clip_embeddings,
+        self.f = dict(clip_diversity=clip_diversity, clip_embeddings=clip_embeddings,
                       inception_features=inception_features, processed_batches=processed_batches)
         self.dev = dev
         self.inception = InceptionV3([InceptionV3.BLOCK_INDEX_BY_DIM[2048]]).to(dev).eval()
@@ -110,7 +123,11 @@ class Evaluator:
 
     def load_refs(self, refs):
         for c, r in refs.items():
-            self.refs[c] = dict(r, real_sqrt=psd_sqrt(r['real_cov']), real_tr=float(np.trace(r['real_cov'])))
+            self.refs[c] = dict(r, real_sqrt=psd_sqrt(r['real_cov']), real_tr=float(np.trace(r['real_cov'])),
+                                real_clip_d=r['real_clip'].to(self.dev), pi_clip_d=r['pi_clip'].to(self.dev))
+            for k in ('real', 'pi'):
+                y = self.refs[c][f'{k}_clip_d']
+                self.refs[c][f'{k}_kyy'] = gauss_k(y, y).mean()
 
     def atom_outputs(self, imgs):
         """Per-atom Inception features, CLIP embeddings, held-out predictions and guide log p(. | x) of uint8 atoms
@@ -128,9 +145,9 @@ class Evaluator:
         f, e = atom['f'][inv.numpy()], atom['e'][inv]
         h, lp = atom['h'][inv], atom['lp'][inv]
         out = {'fid_real': fid_eigh(ref['real_mu'], ref['real_sqrt'], ref['real_tr'], f),
-               'cmmd_real': self.f['cmmd'](e, ref['real_clip']),
+               'cmmd_real': cmmd_yy(e, ref['real_clip_d'], ref['real_kyy']),
                'held_acc': float((h == c).double().mean()),
-               'kid_pi': kid(f, ref['pi_feat']), 'cmmd_pi': self.f['cmmd'](e, ref['pi_clip']),
+               'kid_pi': kid(f, ref['pi_feat']), 'cmmd_pi': cmmd_yy(e, ref['pi_clip_d'], ref['pi_kyy']),
                'log_r_dev': float(torch.as_tensor(lr_atoms)[inv].mean()) - ref['pi_log_r'],
                'guide_acc': float((lp.argmax(-1) == c).double().mean()), 'mean_log_p': float(lp[:, c].mean()),
                'distinct': int(inv.unique().numel()), 'clip_div': self.f['clip_diversity'](e)}
