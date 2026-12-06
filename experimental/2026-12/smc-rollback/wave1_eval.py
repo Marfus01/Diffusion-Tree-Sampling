@@ -112,13 +112,21 @@ class Evaluator:
         for c, r in refs.items():
             self.refs[c] = dict(r, real_sqrt=psd_sqrt(r['real_cov']), real_tr=float(np.trace(r['real_cov'])))
 
-    def __call__(self, c, imgs, inv, lr_atoms, check_scipy=False):
-        """imgs: uint8 [A, 3, 32, 32] atoms; inv [1000] the draws as atom indices; lr_atoms [A] float64."""
+    def atom_outputs(self, imgs):
+        """Per-atom Inception features, CLIP embeddings, held-out predictions and guide log p(. | x) of uint8 atoms
+        [A, 3, 32, 32]; a set's metrics index them by its draws, so several draw vectors over the same atoms share them."""
+        old = self.flags(False)
+        out = {'f': self.feats(imgs), 'e': self.clip_e(imgs), 'h': self.held_pred(imgs), 'lp': self.guide_logp(imgs)}
+        self.flags(old)
+        return out
+
+    def set_metrics(self, c, atom, inv, lr_atoms, check_scipy=False):
+        """atom: atom_outputs of the atoms; inv [n] the draws as atom indices; lr_atoms [A] float64."""
         old = self.flags(False)
         ref = self.refs[c]
         inv = torch.as_tensor(inv, dtype=torch.long)
-        f, e = self.feats(imgs)[inv.numpy()], self.clip_e(imgs)[inv]
-        h, lp = self.held_pred(imgs)[inv], self.guide_logp(imgs)[inv]
+        f, e = atom['f'][inv.numpy()], atom['e'][inv]
+        h, lp = atom['h'][inv], atom['lp'][inv]
         out = {'fid_real': fid_eigh(ref['real_mu'], ref['real_sqrt'], ref['real_tr'], f),
                'cmmd_real': self.f['cmmd'](e, ref['real_clip']),
                'held_acc': float((h == c).double().mean()),
@@ -131,3 +139,7 @@ class Evaluator:
             out['fid_real_scipy'] = float(fd(ref['real_mu'], ref['real_cov'], f.mean(0), np.cov(f, rowvar=False)))
         self.flags(old)
         return out
+
+    def __call__(self, c, imgs, inv, lr_atoms, check_scipy=False):
+        """imgs: uint8 [A, 3, 32, 32] atoms; inv [1000] the draws as atom indices; lr_atoms [A] float64."""
+        return self.set_metrics(c, self.atom_outputs(imgs), inv, lr_atoms, check_scipy)
