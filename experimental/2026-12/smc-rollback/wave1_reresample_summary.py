@@ -23,7 +23,7 @@ METRICS = [('kid_pi', 'KID→π\\* ×10³', True, 1, 2), ('cmmd_pi', 'CMMD→π\
            ('fid_real', 'FID（真实图像）', True, 1, 1), ('cmmd_real', 'CMMD（真实图像）×10³', True, 1, 3),
            ('held_acc', '留出 ConvNeXt 准确率 %', False, 100, 1), ('distinct', '不重复样本数', False, 1, 0)]
 RATIO_KEYS = ('kid_pi', 'cmmd_pi', 'fid_real')
-PENALTY_KEYS = ('fid_real', 'cmmd_real', 'kid_pi', 'cmmd_pi')
+PENALTY_KEYS = ('kid_pi', 'cmmd_pi', 'fid_real', 'cmmd_real')
 PENALTY_CFGS = ('base', 'mh', 'multichild', 'kp', 'kpp', 'kppp')
 CELLS = [(K, g, c) for K in (16, 64, 250, 1000) for g in ('fk', 'das') for c in (1, 3)]
 SYM = {1: '+', -1: '−', 0: '0', None: '·'}
