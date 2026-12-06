@@ -68,7 +68,7 @@ def n_fam(anc, log_w):
     return float(1 / (a * a).sum())
 
 
-def run(chain, K, seed, fixed):
+def run(chain, K, seed, fixed, moves=True):
     diff, n, dev = chain.diff, chain.diff.n_steps, chain.diff.device
     gen = torch.Generator(dev).manual_seed(seed * 100_003 + K)
     pgen = torch.Generator(dev).manual_seed(seed * 100_003 + K + 1)
@@ -98,7 +98,7 @@ def run(chain, K, seed, fixed):
                   'rejection': prc, 'moves': {}}
             k = j - last - 1
             beta_pcn = math.sqrt(1 - diff.abar[last] / diff.abar[j])
-            for name, kind, beta in (('anc_last', 'anc', 1.0), ('pcn_last', 'pcn', beta_pcn)):
+            for name, kind, beta in (('anc_last', 'anc', 1.0), ('pcn_last', 'pcn', beta_pcn)) if moves else ():
                 log_rho, b, dpsi, xs_new, xj_new = propose(chain, X, M, j, k, LR[j], kind, pgen, beta)
                 ev['moves'][name] = summarise(log_rho, b, dpsi, X[j - k], xs_new, X[j], xj_new, k + 1, pgen)
             ev['beta_pcn'] = beta_pcn
@@ -152,6 +152,7 @@ def main():
     ap.add_argument('--das-rho', type=float, default=0.0, help='DAS tempering with this rho; none when 0')
     ap.add_argument('--das-rho-stepwise', type=float, default=0.8699)
     ap.add_argument('--stepwise', action='store_true')
+    ap.add_argument('--no-moves', action='store_true', help='main chain and endpoints only (same chain: moves draw from their own generator)')
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
     use_tf32()
@@ -170,8 +171,9 @@ def main():
     beta = das_beta(diff.n_steps, args.das_rho)
     chain = TChain(diff, clf, args.target, args.lam, beta)
     fixed = {int(t) for t in args.times.split(',') if t}
-    events, end = run(chain, args.K, args.seed, fixed)
-    tag = f"c{args.target}_{'fix' + args.times.replace(',', '-') if fixed else 'adapt'}_{'das' if args.das_rho > 0 else 'plain'}"
+    events, end = run(chain, args.K, args.seed, fixed, moves=not args.no_moves)
+    tag = f"c{args.target}_r{args.seed}_" if args.seed else f"c{args.target}_"
+    tag += f"{'fix' + args.times.replace(',', '-') if fixed else 'adapt'}_{'das' if args.das_rho > 0 else 'plain'}"
     end['meta'] = {'args': vars(args), 'beta': beta, 'ts': diff.ts}
     torch.save(end, out / f'end_{tag}.pt')
     summ = {k: end[k] for k in ('n_fam', 'ess_final', 'n_resample')}
