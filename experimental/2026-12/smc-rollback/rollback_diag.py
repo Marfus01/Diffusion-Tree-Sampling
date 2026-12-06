@@ -23,7 +23,9 @@ and the rest of the block from the base kernel (pcn: from its moved noises); dlo
 anc_last is anc with the block starting after the previous resampling state (or x_T), keeping that state: the move
 of 方向梳理 §3.4. Per (event, move): MH acceptance mean min(1, rho), also in log and as the count of one MH draw per
 slot; quantiles of log rho, B and dlog psi; IS ESS of rho over the slots; RMS pixel distances |x'_j - x_j| (also
-weighted by min(1, rho)) and |x'_s - x_s|; as scale, the RMS distance between slots of different parents.
+weighted by min(1, rho)) and |x'_s - x_s|; as scale, the RMS distance between slots of different parents. Before
+each resampling, the acceptance rate of the rejection version (PRC from the previous resampling state) at zero NFE,
+see rejection_acceptance.
 Usage: python rollback_diag.py <L2 model args> --target c --K 1000 --seed 0 --depths 1,2,5 [--pcn-betas fwd] --out <dir>
 """
 import argparse
@@ -123,6 +125,22 @@ def summarise(log_rho, b, dpsi, xs_old, xs_new, xj_old, xj_new, k_new, gen):
             'rms_xj': wquant(d_j), 'rms_xj_accept_weighted': float((a * d_j).mean()), 'rms_xs': wquant(rms(xs_new, xs_old))}
 
 
+def rejection_acceptance(lr_s, lr_j, cost):
+    """Single-sample unbiased estimates of the PRC acceptance rate from the checkpoint s (方向梳理 §3.3).
+
+    The population at s is equally weighted (s is the previous resampling state or x_T) and slot i at j is the one
+    descendant of slot i at s, so psi_j(x_j^i) estimates H_{s,j}(x_s^i) once per parent:
+      split  parents b_i ∝ 1 / psi_s(x_s^i), child accepted with psi_j <= 1:  A = sum_i b_i psi_j(x_j^i);
+      std    parents uniform, child accepted with (psi_j / psi_s) min_l psi_s(x_s^l):
+             A = mean_i psi_j(x_j^i) / psi_s(x_s^i) * min_l psi_s(x_s^l).
+    Expected U-Net passes per equally weighted output: cost / A with cost = j - s (mu at x_s cached)."""
+    b = torch.softmax(-lr_s, 0)
+    a_split = float((b * lr_j.exp()).sum())
+    a_std = float((lr_j - lr_s + lr_s.min()).exp().mean())
+    return {'A_split': a_split, 'A_std': a_std, 'cost_block': cost,
+            'nfe_per_sample_split': cost / a_split, 'nfe_per_sample_std': cost / a_std}
+
+
 def run(chain, K, depths, seed, keep_raw, betas=()):
     diff, n, dev = chain.diff, chain.diff.n_steps, chain.diff.device
     gen = torch.Generator(dev).manual_seed(seed * 100_003 + K)
@@ -135,6 +153,7 @@ def run(chain, K, depths, seed, keep_raw, betas=()):
     mu, _ = chain.eval(x, 0)
     M[0] = mu
     lr = torch.zeros(K, dtype=torch.float64, device=dev)
+    LR = torch.zeros((n, K), dtype=torch.float64, device=dev)
     log_w = torch.zeros_like(lr)
     last, events, raw = 0, [], []
     for i in range(n - 1):
@@ -142,17 +161,19 @@ def run(chain, K, depths, seed, keep_raw, betas=()):
         X[j] = M[i] + diff.sigma(i) * torch.randn(x.shape, generator=gen, device=dev)
         M[j], lr_new = chain.eval(X[j], j)
         log_w += lr_new - lr
-        lr = lr_new
+        lr = LR[j] = lr_new
         e = ess(log_w)
         if not (1 <= j <= n - 2 and e < 0.5 * K):
             continue
+        prc = rejection_acceptance(LR[last], LR[j], j - last)
         idx = systematic_resample(torch.softmax(log_w, 0), rgen)
-        X[:j + 1], M[:j + 1], lr = X[:j + 1][:, idx], M[:j + 1][:, idx], lr[idx]
+        X[:j + 1], M[:j + 1], LR[:j + 1] = X[:j + 1][:, idx], M[:j + 1][:, idx], LR[:j + 1][:, idx]
+        lr = LR[j]
         log_w = torch.zeros_like(log_w)
         perm = torch.randperm(K, generator=rgen).to(dev)
         other = idx[perm] != idx
         ev = {'state': j, 't': n - j, 'timestep': diff.ts[j], 'abar': diff.abar[j], 'ess_before': e,
-              'n_parents': int(torch.unique(idx).numel()), 'prev_resample_state': last,
+              'n_parents': int(torch.unique(idx).numel()), 'prev_resample_state': last, 'rejection': prc,
               'rms_between_parents': wquant(rms(X[j], X[j][perm])[other]), 'moves': {}}
         moves = [('anc_last', 'anc', j - last - 1)] if j - last - 1 >= 0 else []
         moves = [(n_, kd, k, 1.0) for n_, kd, k in moves]
@@ -169,6 +190,7 @@ def run(chain, K, depths, seed, keep_raw, betas=()):
         ev['seconds_moves'] = time.time() - t0
         events.append(ev)
         print(json.dumps({'state': j, 't': n - j, 'ess_before': e, 'n_parents': ev['n_parents'],
+                          'A_split': round(prc['A_split'], 4), 'A_std': round(prc['A_std'], 4),
                           **{m: round(v['mh_accept'], 4) for m, v in ev['moves'].items()}}), flush=True)
         last = j
     return events, raw
