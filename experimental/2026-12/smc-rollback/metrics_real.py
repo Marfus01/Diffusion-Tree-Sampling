@@ -15,6 +15,7 @@ Usage: python metrics_real.py --ends <dir> [<dir> ...] --data-path <torchvision 
 import argparse
 import json
 import sys
+import time
 import zlib
 from pathlib import Path
 
@@ -50,8 +51,10 @@ def main():
     ap.add_argument('--clip-model', default='openai/clip-vit-large-patch14-336')
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
-    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cuda.matmul.allow_tf32 = True     # as eval/eval_cifar.py (CMMD of stage A)
+    torch.backends.cudnn.allow_tf32 = True
     dev = 'cuda'
+    t0 = time.time()
     inception = InceptionV3([InceptionV3.BLOCK_INDEX_BY_DIM[2048]]).to(dev).eval()
     held_proc = ConvNextImageProcessor.from_pretrained(args.heldout_model)
     held = ConvNextForImageClassification.from_pretrained(args.heldout_model).to(dev).eval()
@@ -105,6 +108,7 @@ def main():
             row = {'file': fpath.name, 'class': c, 'seed': seed, 'times': d['meta']['args']['times'],
                    'das_rho': d['meta']['args']['das_rho'], 'distinct': int(len(np.unique(idx))), 'ess_final': float(1 / (m ** 2).sum()),
                    **sample_metrics(f[idx], e[idx], h[idx], lp[idx], c, stats, ref_clip)}
+            row['elapsed_s'] = time.time() - t0
             out['runs'].append(row)
             print(json.dumps(row), flush=True)
     Path(args.out).write_text(json.dumps(out, indent=1))

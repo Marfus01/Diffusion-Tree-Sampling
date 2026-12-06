@@ -19,7 +19,8 @@ m-weighted accuracies of the guide classifier and of the held-out ConvNeXt with 
 shards), the terminal ESS 1 / sum m^2, the distinct atoms among the 1000 draws, N_fam, and the CLIP diversity of
 the 1000 draws (eval/eval_cifar.clip_diversity, the DTS definition).
 Floors: n in {10, 50, 200, 1000} draws from R2 by v, 5 repetitions, the equal-weight FID_R1, KID and CMMD.
-Usage: python metrics_eval.py --ends <dir> [<dir> ...] --run <S1-run root> <L2 classifier args> --out <json>
+Usage: python metrics_eval.py --ends <dir> [<dir> ...] --run <S1-run root> <L2 classifier args> [--only <names>]
+       [--runs-only] --out <json>
 """
 import argparse
 import json
@@ -91,6 +92,8 @@ def main():
     ap.add_argument('--preprocess', default='unit')
     ap.add_argument('--heldout-model', default='ahsanjavid/convnext-tiny-finetuned-cifar10')
     ap.add_argument('--clip-model', default='openai/clip-vit-large-patch14-336')
+    ap.add_argument('--only', nargs='*', default=None, help='evaluate only these end_*.pt names')
+    ap.add_argument('--runs-only', action='store_true', help='skip the floors and the held-out accuracy of pi*_0')
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = False
@@ -118,8 +121,8 @@ def main():
     logp_all = torch.cat([q['logp'] for q in parts]).double()
     n1 = sum(q['z'].shape[0] for q in parts[:5])
     feat_all = inception_features(imgs_all, inception, dev)
-    held_all = held_pred(imgs_all)
-    ends = sorted(f for d in args.ends for f in Path(d).glob('end_c*.pt'))
+    held_all = None if args.runs_only else held_pred(imgs_all)
+    ends = sorted(f for d in args.ends for f in Path(d).glob('end_c*.pt') if args.only is None or f.name in args.only)
     out = {'reference': {}, 'floors': [], 'runs': []}
     for c in sorted({torch.load(f, map_location='cpu')['meta']['args']['target'] for f in ends}):
         lr = logp_all[:, c]
@@ -136,11 +139,11 @@ def main():
         ref = {'class': c, 'ess_all': float(1 / (v_all ** 2).sum()), 'ess_r1': float(1 / (v1 ** 2).sum()),
                'ess_r2': float(1 / (v2 ** 2).sum()), 'log_r': float((v_all * lr.numpy()).sum()),
                'guide_acc': float((v_all * (logp_all.argmax(-1) == c).double().numpy()).sum()),
-               'held_acc': float((v_all * (held_all == c).double().numpy()).sum()),
+               'held_acc': None if held_all is None else float((v_all * (held_all == c).double().numpy()).sum()),
                'fid_r1_vs_all': float(fd(mu8, cov8, mu1, cov1))}
         out['reference'][c] = ref
         print(json.dumps(ref), flush=True)
-        for n in SIZES:
+        for n in () if args.runs_only else SIZES:
             for rep in range(REPS):
                 idx = n1 + np.random.default_rng([1, c, n, rep]).choice(len(v2), n, replace=True, p=v2)
                 f = feat_all[idx]
