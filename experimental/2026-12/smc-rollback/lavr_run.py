@@ -105,6 +105,10 @@ class Queue:
         """Write the next stage selection when its predecessor is finished; True if a new stage appeared."""
         if self.only == 'smoke':
             return False
+        n_before = len(self.units)
+        self.refresh()
+        if len(self.units) > n_before:
+            return True
         for stage, fname, fn in ((1, 'stage2.json', plan.select_stage2), (2, 'stage3.json', plan.select_stage3)):
             path = self.root / fname
             if path.exists() or not self.stage_finished(stage):
