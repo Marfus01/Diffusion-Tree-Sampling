@@ -258,12 +258,12 @@ def pool_section(data, pool, figs):
         for ax in axes.ravel()[len(tlist):]:
             ax.axis('off')
         handles = [plt.Rectangle((0, 0), 1, 1, color=col, alpha=0.55) for _, _, col in POOL_KINDS]
-        fig.legend(handles, ['single pilot ψ_t′', 'shared pool Ĥ', 'shared pool Ĥ, leave-one-out'], loc='upper right',
-                   frameon=False, fontsize=8)
+        fig.legend(handles, ['single pilot ψ_t′', 'shared pool Ĥ', 'shared pool Ĥ, leave-one-out'], loc='lower center',
+                   ncol=3, frameon=False, fontsize=8)
         axes[0, 0].set_ylabel('log M̂ − log M̂_MC, centered per (class, t, t′)')
         axes[1, 0].set_ylabel('log M̂ − log M̂_MC, centered per (class, t, t′)')
         fig.suptitle(f'class {c}: shared pilot pool, boxes 25–75 %, whiskers 5–95 %', fontsize=9)
-        fig.tight_layout()
+        fig.tight_layout(rect=(0, 0.04, 1, 1))
         fig.savefig(figs / f'pool_centered_c{c}.png', dpi=150)
         plt.close(fig)
     return md
@@ -331,7 +331,12 @@ def figures(data, stats, figs):
         for ti in range(len(D['ts'])):
             M, R = D['M'][ti], D['R'][ti]
             rel.append((M.var(ddof=1) - R.var(-1, ddof=1).mean() / D['B']) / M.mean() ** 2)
-        ax.plot(D['ts'], rel, color=col, lw=2, marker='o', ms=5, label=f'class {c}')
+        rel = np.array(rel)
+        pos = rel > 0
+        ax.plot(D['ts'][pos], rel[pos], color=col, lw=2, marker='o', ms=5, label=f'class {c}')
+        for t in D['ts'][~pos]:
+            ax.annotate(f'class {c}, t = {t}: ≤ 0', (0.02, 0.04 + 0.07 * CLASSES.index(c)), xycoords='axes fraction',
+                        fontsize=7, color='#555555')
     ax.set_yscale('log')
     ax.set_xlim(max(D['ts']) + 1, min(D['ts']) - 1)
     ax.set_xlabel('t')
