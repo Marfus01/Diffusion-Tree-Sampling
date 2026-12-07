@@ -27,12 +27,13 @@ Event kinds (spec['kind']):
            crn and alloc run with regen only.
            flat<T> (stay only): at events with t = n - j >= T no pilots are drawn and S_i = 1, so b_i = a_i and
            log w = log psi_j(x).
-           Diagnostics of an event with pilots, means over its runs: Spearman of H with psi_j ('rho_h_psi'), of the
-           means of the first and second halves of the pilots ('rho_halves', n even, no alloc), and the total
-           variation between the selection probabilities b / sum b and W / sum W ('tv_sel').
+           Diagnostics of an event, means over its runs: the total variation between the selection probabilities
+           b / sum b and W / sum W ('tv_sel'); with pilots also the Spearman (mid-ranks) of H with psi_j ('rho_h_psi')
+           and of the means of the first and second halves of the pilots ('rho_halves', n even, no alloc), over the
+           runs where both rows are non-constant (count in '<key>_runs').
 NFE counts every U-Net pass (main chain, pilots, regenerated blocks); classifier calls at every potential.
-Pilot U-Net passes run under bf16 autocast when the sampler is built with pilot_bf16 (classifier in fp32); the main
-chain and regenerated blocks always run in the default precision.
+Pilot U-Net passes run under bf16 autocast when the sampler is built with pilot_bf16 (classifier in fp32; not with
+reuse, whose pilots enter the chain); the main chain and regenerated blocks always run in the default precision.
 Labels for N_fam(u) at state n - u: assigned to a run's slots when the run reaches that state by a main step; a jump
 whose block (j, j'] contains it labels reuse slots by the pilot they took (copies of one pilot share it) and regen
 slots each with a new label.
@@ -92,13 +93,33 @@ def parse(cfg):
     return spec
 
 
+def avg_ranks(x):
+    """Ranks of every row of x [r, k], ties given their mean rank."""
+    s, idx = x.sort(1)
+    pos = torch.arange(x.shape[1], dtype=torch.float64, device=x.device).expand(x.shape[0], -1)
+    new = torch.ones_like(s, dtype=torch.bool)
+    new[:, 1:] = s[:, 1:] != s[:, :-1]
+    gid = new.long().cumsum(1) - 1
+    tot = torch.zeros_like(pos).scatter_add_(1, gid, pos)
+    cnt = torch.zeros_like(pos).scatter_add_(1, gid, torch.ones_like(pos))
+    return torch.empty_like(pos).scatter_(1, idx, tot.gather(1, gid) / cnt.gather(1, gid))
+
+
 def spearman_rows(a, b):
-    """Spearman correlation of every row of a and b [r, k] (no tie correction)."""
-    ra = a.argsort(1).argsort(1).double()
-    rb = b.argsort(1).argsort(1).double()
+    """Spearman correlation of every row of a and b [r, k] with mid-ranks for ties; nan for a constant row."""
+    ra, rb = avg_ranks(a), avg_ranks(b)
     ra = ra - ra.mean(1, keepdim=True)
     rb = rb - rb.mean(1, keepdim=True)
-    return (ra * rb).sum(1) / (ra.norm(dim=1) * rb.norm(dim=1)).clamp(min=1e-12)
+    den = ra.norm(dim=1) * rb.norm(dim=1)
+    return torch.where(den > 0, (ra * rb).sum(1) / den.clamp(min=1e-300), torch.full_like(den, float('nan')))
+
+
+def nanmean_item(v, ev, key):
+    """ev[key] = mean of the finite entries of v and ev[key + '_runs'] = their count; nothing when none is finite."""
+    ok = torch.isfinite(v)
+    if ok.any():
+        ev[key] = float(v[ok].mean())
+        ev[key + '_runs'] = int(ok.sum())
 
 
 def seg_lse(vals, seg, m):
@@ -113,6 +134,8 @@ class LASampler(Sampler):
     """R independent runs of K particles, one config spec (see module docstring)."""
 
     def __init__(self, model, spec, R, K, seed_key, k_draw, pilot_bf16=False):
+        if pilot_bf16 and spec.get('cont') == 'reuse':
+            raise ValueError('bf16 pilots would enter the main chain through reuse')
         super().__init__(model, 'base', R, K, seed_key, k_draw)
         self.spec = spec
         self.pilot_bf16 = pilot_bf16
@@ -210,6 +233,8 @@ class LASampler(Sampler):
         K, dev, n_st = self.K, self.dev, self.n
         r = rows.numel()
         offs = (torch.arange(r, device=dev) * K)[:, None]
+        p_w = torch.softmax(self.lw[sel].view(r, K), 1)
+        ev['tv_sel'] = float(0.5 * (torch.softmax(log_a.view(r, K), 1) - p_w).abs().sum(1).mean())
         loc = systematic_rows(log_a.view(r, K), K, self.rgen)
         pl = (loc + offs).flatten()
         idx = sel[pl]
@@ -299,8 +324,8 @@ class LASampler(Sampler):
             if n % 2 == 0:
                 h1 = lme(lz[:, :, :n // 2], 2)
                 h2 = lme(lz[:, :, n // 2:], 2)
-                ev['rho_halves'] = float(spearman_rows(h1, h2).mean())
-        ev['rho_h_psi'] = float(spearman_rows(log_h.view(r, K), self.lr[sel].view(r, K)).mean())
+                nanmean_item(spearman_rows(h1, h2), ev, 'rho_halves')
+        nanmean_item(spearman_rows(log_h.view(r, K), self.lr[sel].view(r, K)), ev, 'rho_h_psi')
         p_b = torch.softmax(log_b.view(r, K), 1)
         p_w = torch.softmax(self.lw[sel].view(r, K), 1)
         ev['tv_sel'] = float(0.5 * (p_b - p_w).abs().sum(1).mean())
