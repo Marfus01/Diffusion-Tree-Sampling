@@ -8,8 +8,11 @@ pairs of that run, or over the reference pool (same class, seed, s) when the run
 Delta_ij = -rel_ij over ordered pairs. Kernel-weight shares are means over parents and seeds, so own share plus the
 group shares is 1; they are computed in log space, so a share below the float64 range is printed as 1e<exponent>.
 The reference is the independent pool of the same class and seed, all its pairs in one group.
-Figures: median Delta by split age (symlog axis) and mean kernel weight by group vs s for L = s - t' <= 8, plus vs t'
-for the longer pilots (log axis; shares below FLOOR drawn at FLOOR with open markers; gaps where a group is empty).
+With <stem>_ext.npz present (genealogy_ext.py), its horizons join those of genealogy.py, and summary.md gains the
+replay checks. Horizon tables: median own share and median ESS, rows s, columns L = s - t' and t' = 0.
+Figures: median Delta by split age (symlog axis) and mean kernel weight by group vs s, one panel per horizon L shared
+by several s and one for t' = 0, plus vs t' for the remaining horizons (log axis; shares below FLOOR drawn at FLOOR
+with open markers; gaps where a group is empty).
 Usage: python genealogy_summary.py --root <run dir>
 """
 import argparse
@@ -103,13 +106,12 @@ def main():
     classes = sorted({i['class'] for i in infos})
     seeds = sorted({i['seed'] for i in infos})
     ss = [q['s'] for q in infos[0]['per_s']]
-    tps = {q['s']: q['tps'] for q in infos[0]['per_s']}
-
-    ref = {}
-    for c in classes:
-        for r in seeds:
-            d = np.load(root / f'ref_c{c}_seed{r}.npz')
-            ref[c, r] = {k: d[k] for k in d.files}
+    ref = {(c, r): load(root, f'ref_c{c}_seed{r}') for c in classes for r in seeds}
+    keys = ref[classes[0], seeds[0]]
+    tps = {s: sorted((int(k.split('_')[1]) for k in keys if k.startswith(f's{s}_') and k.endswith('_rel')),
+                     reverse=True) for s in ss}
+    horizons = {s: {s - tp for tp in tps[s] if tp > 0} for s in ss}
+    Ls = sorted(h for h in set().union(*horizons.values()) if sum(h in horizons[s] for s in ss) > 1)
     # pooled[(g, c, s, tp)] -> lists; ctx[(g, c, s)] -> lists
     pooled, ctx, units = {}, {}, []
     refp = {}
@@ -132,7 +134,7 @@ def main():
                                       'own_share': np.exp(lown[i]), 'ess': ess[i], 'w_indep': np.exp(lothers[i])})
     for info in infos:
         g, c, r = info['sampler'], info['class'], info['seed']
-        d = np.load(root / f'gen_{g}_c{c}_seed{r}.npz')
+        d = load(root, f'gen_{g}_c{c}_seed{r}')
         R = ref[c, r]
         for q in info['per_s']:
             s = q['s']
@@ -203,6 +205,45 @@ def main():
                  f'{sum(q["symmetric"] for q in ps)}/{len(ps)} | {sum(q["backward_agrees"] for q in ps)}/{len(ps)} | '
                  f'{sum(q["copy_age_ok"] for q in cp)}/{len(cp)} ({sum(q["n_copy_pairs"] for q in cp)} pairs) |')
     L.append('')
+    rp_path = root / 'ext_replay.json'
+    if rp_path.exists():
+        L.append("The horizons t' = s − 16 and t' = 0 come from genealogy_ext.py, which replays the same runs; replay "
+                 'checks against the stored runs:\n')
+        L.append('| setting | class | seed | event states equal | split ages equal | max rel. diff of d² | '
+                 'max abs diff of log W |')
+        L.append('| --- | --- | --- | --- | --- | --- | --- |')
+        for q in json.loads(rp_path.read_text())['runs']:
+            L.append(f'| {SAMPLERS.get(q["setting"], q["setting"])} | {q["class"]} | {q["seed"]} | '
+                     f'{q.get("events_equal", "—")} | {q.get("age_equal", "—")} | {q["d2_max_rel_diff"]:.1e} | '
+                     + (f'{q["logw_max_abs_diff"]:.1e}' if 'logw_max_abs_diff' in q else '—') + ' |')
+        L.append('')
+    hz = Ls + ([None] if all(0 in tps[s] for s in ss) else [])
+    hname = {**{h: f'L = {h}' for h in Ls}, None: "t' = 0"}
+    extra = sorted({s - tp for s in ss for tp in tps[s] if tp > 0 and s - tp not in Ls})
+
+    def tp_of(s, h):
+        return 0 if h is None else (s - h if s - h in tps[s] else None)
+
+    L.append('## Kernel concentration by horizon\n')
+    L.append("Median own share w_ii and median kernel ESS over parents and seeds, rows s, columns the horizon "
+             "L = s − t' (t' = 0: pilot to x_0, a² = ᾱ_s). Cells: SMC / independent reference. "
+             + (f'Columns L = {", ".join(map(str, extra))} exist only for s = '
+                f'{", ".join(str(s) for s in ss if any(s - tp in extra for tp in tps[s] if tp > 0))}.\n' if extra else '\n'))
+    cols_h = hz + extra
+    for stat, title, f in (('own', 'median own share', lambda v: fmt_log(med(v))),
+                           ('ess', 'median ESS', lambda v: fmt(med(v)))):
+        for g in samplers:
+            for c in classes:
+                L.append(f'### {title}: {SAMPLERS[g]}, class {c}\n')
+                L.append('| s | ' + ' | '.join(hname.get(h, f'L = {h}') for h in cols_h) + ' |')
+                L.append('| ' + ' | '.join(['---'] * (1 + len(cols_h))) + ' |')
+                for s in ss:
+                    cells = []
+                    for h in cols_h:
+                        tp = tp_of(s, h)
+                        cells.append('' if tp is None else f'{f(pooled[g, c, s, tp][stat])} / {f(refp[c, s, tp][stat])}')
+                    L.append(f'| {s} | ' + ' | '.join(cells) + ' |')
+                L.append('')
     L.append('## Population at s: pairs and distances by split age\n')
     L.append('Pairs: unordered pairs per seed (mean). d²: median ||x_s^i − x_s^j||² over the group, normalised per seed '
              'by the "never" group of the run, else by the reference pool (norm column: runs per normaliser). '
@@ -259,16 +300,15 @@ def main():
     (outd / 'summary.md').write_text('\n'.join(L))
 
     plt.rcParams.update({'font.size': 9, 'axes.spines.top': False, 'axes.spines.right': False})
-    Ls = sorted({s - tp for s in ss for tp in tps[s] if s - tp <= 8})
     cmap = plt.get_cmap('viridis')
     for g in samplers:
         for c in classes:
-            fig, axes = plt.subplots(1, len(Ls), figsize=(4.2 * len(Ls), 3.6), sharey=True)
+            fig, axes = plt.subplots(1, len(hz), figsize=(4.2 * len(hz), 3.6), sharey=True)
             xs = np.arange(len(GNAMES) + 1)
-            for ax, Lk in zip(np.atleast_1d(axes), Ls):
+            for ax, h in zip(np.atleast_1d(axes), hz):
                 for si, s in enumerate(ss):
-                    tp = s - Lk
-                    if (g, c, s, tp) not in pooled:
+                    tp = tp_of(s, h)
+                    if tp is None:
                         continue
                     col = cmap(si / max(len(ss) - 1, 1))
                     y = [med(pooled[g, c, s, tp]['delta'][k]) for k in GNAMES]
@@ -277,7 +317,7 @@ def main():
                 ax.set_yscale('symlog', linthresh=1)
                 ax.set_xticks(xs, GNAMES + ['ref'])
                 ax.set_xlabel('split age k')
-                ax.set_title(f"t' = s − {Lk}")
+                ax.set_title(f"t' = s − {h}" if h is not None else "t' = 0")
             np.atleast_1d(axes)[0].set_ylabel('median Δ')
             np.atleast_1d(axes)[-1].legend(frameon=False, fontsize=8, loc='upper left', bbox_to_anchor=(1.0, 1.0))
             fig.suptitle(f'{SAMPLERS[g]}, class {c}', fontsize=10)
@@ -285,9 +325,10 @@ def main():
             fig.savefig(outd / 'figs' / f'delta_by_age_{g}_c{c}.png', dpi=150)
             plt.close(fig)
 
-            panels = [(f"t' = s − {Lk}", 's', [(s, s, s - Lk) for s in ss if (g, c, s, s - Lk) in pooled]) for Lk in Ls]
-            panels += [(f's = {s}, longer pilots', "t'", [(tp, s, tp) for tp in tps[s] if s - tp > 8])
-                       for s in ss if any(s - tp > 8 for tp in tps[s])]
+            panels = [(f"t' = s − {h}" if h is not None else "t' = 0", 's',
+                       [(s, s, tp_of(s, h)) for s in ss if tp_of(s, h) is not None]) for h in hz]
+            panels += [(f's = {s}, other horizons', "t'", [(tp, s, tp) for tp in tps[s] if tp > 0 and s - tp in extra])
+                       for s in ss if any(tp > 0 and s - tp in extra for tp in tps[s])]
             fig, axes = plt.subplots(1, len(panels), figsize=(4.2 * len(panels), 3.6), sharey=True)
             for ax, (title, xlabel, pts) in zip(np.atleast_1d(axes), panels):
                 share_line(ax, [(x, log_mean(pooled[g, c, s, tp]['own'])) for x, s, tp in pts], GCOL['own'], '-',
@@ -329,6 +370,16 @@ def share_line(ax, pts, col, ls, label):
     ax.plot(x, y, ls, color=col, lw=1.3, label=label)
     ax.plot(x[~low], y[~low], 'o', color=col, ms=3.5)
     ax.plot(x[low], y[low], 'o', mfc='none', mec=col, ms=4.5)
+
+
+def load(root, stem):
+    """Arrays of <stem>.npz and, when present, <stem>_ext.npz (genealogy_ext.py)."""
+    out = {}
+    for p in (root / f'{stem}.npz', root / f'{stem}_ext.npz'):
+        if p.exists():
+            d = np.load(p)
+            out |= {k: d[k] for k in d.files}
+    return out
 
 
 def cx_pairs(ctx, g, c, s, k):
