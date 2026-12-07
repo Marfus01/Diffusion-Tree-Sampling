@@ -84,8 +84,8 @@ def cell_stats(cell, g, K, c, cfg, key, seeds=None):
     return stats([r['metrics'][key] for s, r in rs.items() if seeds is None or s in seeds])
 
 
-def nfe(cell, g, K, c, cfg):
-    rs = list(cell.get((g, K, c, cfg), {}).values())
+def nfe(cell, g, K, c, cfg, seeds=None):
+    rs = [r for s, r in cell.get((g, K, c, cfg), {}).items() if seeds is None or s in seeds]
     return sum(r['nfe_per_run_ratio_base'] for r in rs) / len(rs) if rs else None
 
 
@@ -178,7 +178,7 @@ def main():
                     sc = cell_stats(cell, g, K, c, cfg, 'cmmd_pi', seeds=ctx)
                     k12 = cell_stats(cell, g, K, c, 'kp12', 'kid_pi', seeds=ctx)
                     c12 = cell_stats(cell, g, K, c, 'kp12', 'cmmd_pi', seeds=ctx)
-                    lines.append(f'| {GROUP[g]} | {K} | {c} | {LABEL.get(cfg, cfg)} | {nfe(cell, g, K, c, cfg):.2f} | '
+                    lines.append(f'| {GROUP[g]} | {K} | {c} | {LABEL.get(cfg, cfg)} | {nfe(cell, g, K, c, cfg, ctx):.2f} | '
                                  f'{sk[0]:.2f} ± {sk[1]:.2f} | {sk[0] / k12[0]:.2f} | {sc[0]:.4f} ± {sc[1]:.4f} | '
                                  f'{sc[0] / c12[0]:.2f} |')
     lines += ['', '## 次要指标（全部 seed，均值 ± seed 间标准差）', '',
@@ -254,18 +254,18 @@ def main():
     for col, (g, K) in enumerate([(g, K) for g in GROUP for K in (16, 64)]):
         for row, c in enumerate((1, 3)):
             ax = axs[row, col]
-            pts = [(nfe(cell, g, K, c, cfg), cell_stats(cell, g, K, c, cfg, 'kid_pi')[0]) for cfg, _ in CURVE
+            pts = [(nfe(cell, g, K, c, cfg, ctx), cell_stats(cell, g, K, c, cfg, 'kid_pi', seeds=ctx)[0]) for cfg, _ in CURVE
                    if cell.get((g, K, c, cfg))]
             ax.plot([p[0] for p in pts], [p[1] for p in pts], 'o-', color='k', label='particles x m')
             for cfg, mk in (('defplug0.3', 's'), ('la-reuse_L10n4', '^'), (ORC, 'D'), (ORCD, 'P')):
                 if cell.get((g, K, c, cfg)):
-                    ax.plot([nfe(cell, g, K, c, cfg)], [cell_stats(cell, g, K, c, cfg, 'kid_pi')[0]], mk,
+                    ax.plot([nfe(cell, g, K, c, cfg, ctx)], [cell_stats(cell, g, K, c, cfg, 'kid_pi', seeds=ctx)[0]], mk,
                             label=LABEL[cfg])
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_title(f'{GROUP[g]} K={K} class {c}', fontsize=9)
             ax.set_xlabel('NFE / baseline')
-            ax.set_ylabel('KID to pi* x1e3')
+            ax.set_ylabel(f'KID to pi* x1e3 (seeds {ctx[0]}-{ctx[-1]})')
     axs[0, 0].legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(out / 'figs' / 'kid_vs_nfe.png', dpi=110)
