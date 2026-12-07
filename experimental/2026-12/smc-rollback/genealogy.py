@@ -5,8 +5,8 @@ Chain, potential and resampling as wave1.py config 'base' with one run of K part
 t = n - j), FK-SMC (beta = 1) or FK + DAS tempering (schedule_diag.das_beta, rho = wave1_plan.GROUPS['das']),
 lambda = 1, systematic resampling when ESS < K/2 at states 1..n-2. An event at state m has ancestors A_m [K]: slot k
 after the event holds the state of slot A_m[k] before it.
-At a capture time s (state j_s = n - s) the population is taken before any resampling at j_s: x_s^i, mu(x_s^i) and the
-normalised log-weights accumulated since the last event. The split state of parents i != i' is the last event state
+At a capture time s (state j_s = n - s) the population is taken before any resampling at j_s: x_s^i, mu(x_s^i), the
+normalised log-weights accumulated since the last event and log psi_s(x_s^i) = beta_s lambda log p(c | x0c(x_s^i)). The split state of parents i != i' is the last event state
 m < j_s at which their lineages enter the same pre-event slot; split time u = n - m, split age k = u - s = j_s - m,
 k = -1 when they have no common ancestor (distinct prior draws). The forward recursion M <- M[A][:, A],
 M[A_k == A_k'] = m gives it; a backward trace of the lineages checks it, as do symmetry and the age j_s - m* of the
@@ -59,7 +59,8 @@ def smc(model, K, key, capture):
         lw = lw + lr_new - lr
         lr = lr_new
         if j in capture:
-            cap[j] = {'x': x.clone(), 'mu': mu.clone(), 'logw': torch.log_softmax(lw, 0).cpu().numpy(), 'M': M.copy()}
+            cap[j] = {'x': x.clone(), 'mu': mu.clone(), 'logw': torch.log_softmax(lw, 0).cpu().numpy(),
+                      'logpsi': lr.cpu().numpy(), 'M': M.copy()}
         if 1 <= j <= n - 2:
             e = float(ess_rows(lw[None])[0])
             if e < 0.5 * K:
