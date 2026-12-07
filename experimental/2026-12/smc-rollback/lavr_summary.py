@@ -190,14 +190,14 @@ def main():
                     series = defaultdict(list)
                     for cfg, rs in pool.items():
                         if cfg in CURVE:
-                            series['加粒子'].append((nfe(rs), agg(rs, key)[0], cfg))
+                            series['particles x m'].append((nfe(rs), agg(rs, key)[0], cfg))
                         elif '_L' in cfg:
                             series[cfg.split('_L')[0]].append((nfe(rs), agg(rs, key)[0], cfg.split('_')[-1]))
                     for name, pts in sorted(series.items()):
-                        if name != '加粒子' and len(pts) < 3:
+                        if name != 'particles x m' and len(pts) < 3:
                             continue
                         pts.sort()
-                        ax.plot([p[0] for p in pts], [p[1] for p in pts], 'o-' if name == '加粒子' else 'x', label=name)
+                        ax.plot([p[0] for p in pts], [p[1] for p in pts], 'o-' if name == 'particles x m' else 'x', label=name)
                     ax.set_xscale('log')
                     ax.set_yscale('log')
                     ax.set_xlabel('NFE / baseline')
