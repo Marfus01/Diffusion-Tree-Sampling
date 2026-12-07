@@ -229,7 +229,7 @@ def main():
              "L = s − t' (t' = 0: pilot to x_0, a² = ᾱ_s). Cells: SMC / independent reference. "
              + (f'Columns L = {", ".join(map(str, extra))} exist only for s = '
                 f'{", ".join(str(s) for s in ss if any(s - tp in extra for tp in tps[s] if tp > 0))}.\n' if extra else '\n'))
-    cols_h = hz + extra
+    cols_h = sorted(Ls + extra) + [h for h in hz if h is None]
     for stat, title, f in (('own', 'median own share', lambda v: fmt_log(med(v))),
                            ('ess', 'median ESS', lambda v: fmt(med(v)))):
         for g in samplers:
