@@ -170,8 +170,8 @@ def main():
     L = ['# Actual weights of the shared-pool estimate by parent\n']
     L.append(f'Samplers {", ".join(SAMPLERS[g] for g in samplers)}; classes {classes}; seeds {seeds}; '
              f'K = {rep["K"]}; λ = {lam}. Per parent i at (s, t\'): actual weights '
-             'wt_ij = a_j q_ij / Σ_ℓ a_ℓ q_iℓ, a_j = W_s^j / ψ_s(x_s^j); borrowed share b_i = 1 − wt_ii; bare kernel '
-             'q_ij / Σ_ℓ q_iℓ; numerator share 1 − a_i ψ_i q_ii / Σ_ℓ a_ℓ ψ_ℓ q_iℓ; '
+             'wt_ij = a_j q_ij / Σ_ℓ a_ℓ q_iℓ, a_j = W_s^j / ψ_s(x_s^j); borrowed share b_i = 1 − wt_ii; '
+             'bare kernel q_ij / Σ_ℓ q_iℓ; numerator share 1 − a_i ψ_i q_ii / Σ_ℓ a_ℓ ψ_ℓ q_iℓ; '
              'ΔlogĤ_i = log Ĥ_i − log ψ_t\'(Z_i). Statistics pool the seeds × K parents. Reference: independent '
              'base pool of the same class and seed, a_j constant (actual = bare), evaluated with the potential of '
              'each sampler. Columns L = 10, 20, 30 exist only for s = 39.\n')
@@ -234,8 +234,8 @@ def main():
 
     L.append('## ESS, weight by split age, numerator share and ΔlogĤ\n')
     L.append('Median ESS (actual / bare); mean actual weight wt given to the pilots of each split-age group (own: '
-             'wt_ii; the row sums to 1); mean numerator share; median and IQR of |ΔlogĤ_i| (SMC, then reference with '
-             'the same potential).\n')
+             'wt_ii; the row sums to 1; —: no pair in the group); mean numerator share; median and IQR of '
+             '|ΔlogĤ_i| (SMC, then reference with the same potential).\n')
     for g in samplers:
         for c in classes:
             L.append(f'### {SAMPLERS[g]}, class {c}\n')
@@ -251,7 +251,8 @@ def main():
                     dh, dr = np.abs(e['dlogH']), np.abs(f_['dlogH'])
                     row = [f'{fmt(float(np.median(e["ess"])))} / {fmt(float(np.median(e["ess_bare"])))}',
                            fmt_log(log_mean(e['log_own']))]
-                    row += [fmt_log(log_mean(e[f'log_w_{k}'])) for k in GNAMES]
+                    row += [fmt_log(log_mean(e[f'log_w_{k}'])) if np.isfinite(e[f'log_w_{k}']).any() else '—'
+                            for k in GNAMES]
                     row += [fmt_log(log_mean(e['log_b_num'])), fmt(float(np.median(dh))),
                             fmt(float(np.subtract(*np.percentile(dh, [75, 25])))), fmt(float(np.median(dr))),
                             fmt(float(np.subtract(*np.percentile(dr, [75, 25]))))]
@@ -271,20 +272,22 @@ def main():
             for ax, (s, tp) in zip(axs.flat, cells):
                 e, f_ = P[g, c, s, tp], R[g, c, s, tp]
                 ecdf(ax, f_['log_b'], color=COL['ref'], ls=':', label='reference')
-                ecdf(ax, e['log_b_bare'], color=COL['bare'], ls='--', label='bare kernel')
                 ecdf(ax, e['log_b'], color=COL['actual'], label='actual')
-                ax.set_title(f's = {s}, ' + (f"t' = 0" if tp == 0 else f'L = {s - tp}'), fontsize=10)
+                ecdf(ax, e['log_b_bare'], color=COL['bare'], ls='--', label='bare kernel')
+                ax.set_title(f"s = {s}, t' = {tp}" + ('' if tp == 0 else f' (L = {s - tp})'), fontsize=10)
+                ax.tick_params(labelbottom=True)
                 ax.grid(alpha=0.25, lw=0.5)
                 ax.set_xlim(0, 1)
                 ax.set_ylim(0, 1.01)
             for ax in axs.flat[len(cells):]:
                 ax.axis('off')
-            for ax in axs[-1]:
-                ax.set_xlabel('borrowed share $b_i$')
+            for k in range(nc):
+                axs[(len(cells) - 1 - k) // nc, k].set_xlabel('borrowed share $b_i$')
             for ax in axs[:, 0]:
                 ax.set_ylabel('ECDF over parents')
             axs.flat[0].legend(fontsize=8, loc='lower right', frameon=False)
-            fig.suptitle(f'{SAMPLERS[g]}, class {c}: borrowed share, 3 seeds × {rep["K"]} parents', fontsize=11)
+            fig.suptitle(f'{SAMPLERS[g]}, class {c}: borrowed share, {len(seeds)} seeds × {rep["K"]} parents',
+                         fontsize=11)
             fig.tight_layout()
             name = f'ecdf_b_{g}_c{c}.png'
             fig.savefig(outd / 'figs' / name, dpi=150)
