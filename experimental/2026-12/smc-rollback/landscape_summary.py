@@ -9,6 +9,9 @@ second B/2. Every estimate enters logs as log max(M_hat, FLOOR). Per (class, t) 
 Single-pool LiDAR pools all units x pools in the delta distributions; 'pool mean' averages M_hat over the pools first.
 Dispersion of the true value: Var(M) = Var_units(M_MC) - mean_units(Var_branches(R)) / B (both unbiased),
 relative dispersion Var(M) / mean(M_MC)^2.
+With landscape_pool_c<c>.npz present (landscape_pool.py), the shared pilot pool H at every (class, t, t'): kernel ESS
+and own-pilot share, and H, its leave-one-out version and the own single pilot psi_t' against M_MC, plus H against the
+own pilot.
 Usage: python landscape_summary.py --root <run dir>
 """
 import argparse
@@ -197,10 +200,73 @@ def main():
            table(['类', 'U-Net passes', '秒'], [[str(c), int(data[c]['info']['passes']), float(data[c]['info']['seconds'])]
                                               for c in CLASSES]),
            '\n图：`figs/logdiff_c<类>.png`、`figs/logdiff_centered_c<类>.png`、`figs/spearman_vs_t.png`、`figs/dispersion_vs_t.png`。\n']
+    pool = {c: np.load(root / f'landscape_pool_c{c}.npz') for c in CLASSES if (root / f'landscape_pool_c{c}.npz').exists()}
+    if pool:
+        md += pool_section(data, pool, out / 'figs')
     (out / 'summary.md').write_text('\n'.join(md))
 
     figures(data, stats, out / 'figs')
     print(f'wrote {out}')
+
+
+POOL_KINDS = [('single', '单条 pilot ψ_t′', VIOLET), ('H', '共享池 Ĥ', BLUE), ('H_loo', '共享池 Ĥ（留一）', AQUA)]
+
+
+def pool_section(data, pool, figs):
+    rows, cells = [], {}
+    for c, P in pool.items():
+        D = data[c]
+        pairs = sorted({(int(k.split('_')[0][1:]), int(k.split('_')[1])) for k in P.files}, key=lambda p: (-p[0], -p[1]))
+        for t, tp in pairs:
+            ti = list(D['ts']).index(t)
+            M = D['M'][ti]
+            g = lambda k: P[f't{t}_{tp}_{k}']
+            v = {'single': np.exp(g('own_logpsi')), 'H': np.exp(g('logH')), 'H_loo': np.exp(g('logH_loo'))}
+            st = {k: cell_stats(x[:, None], M) for k, x in v.items()}
+            cells[c, t, tp] = st
+            rows.append([str(c), str(t), str(tp), float(np.median(g('ess'))), float(np.median(g('own_share')))]
+                        + [st[k]['rho'] for k, *_ in POOL_KINDS]
+                        + [float(np.median(np.abs(st[k]['cen']))) for k, *_ in POOL_KINDS]
+                        + [q(st[k]['delta'], .5) for k, *_ in POOL_KINDS]
+                        + [spear(v['H'], v['single']), float(np.median(np.abs(lg(v['H']) - lg(v['single'])))),
+                           st['H']['floor']])
+    head = ['类', 't', 't′', 'median ESS', 'median 自身份额', 'ρ 单条', 'ρ Ĥ', 'ρ Ĥ留一', 'median |δc| 单条',
+            'median |δc| Ĥ', 'median |δc| Ĥ留一', 'median δ 单条', 'median δ Ĥ', 'median δ Ĥ留一', 'ρ(Ĥ, 单条)',
+            'median |log Ĥ − log ψ_t′|', 'Ĥ floor 次数']
+    md = ['\n## 共享 pilot 池（§3.3）\n',
+          '每个 (类, t) 的 128 个状态为等权父节点，各有一条 base pilot 到 t′；'
+          'Ĥ_i = Σ_j ψ_j q_ij / Σ_j q_ij，q_ij = N(x_t^i; √(ᾱ_t/ᾱ_t′) Z_j, (1 − ᾱ_t/ᾱ_t′) I)，含自身 pilot；'
+          'ESS 为 (Σq)²/Σq²，自身份额为 q_ii/Σ_j q_ij；δ、δc、ρ 的定义同上一节。t′ = t − L 的单条 pilot 即上一节的 pilot L。\n',
+          table(head, rows), '\n图：`figs/pool_centered_c<类>.png`。\n']
+    for c in pool:
+        keys = sorted({(t, tp) for (cc, t, tp) in cells if cc == c}, key=lambda p: (-p[0], -p[1]))
+        tlist = sorted({t for t, _ in keys}, reverse=True)
+        fig, axes = plt.subplots(2, 3, figsize=(13, 7.5))
+        for ax, t in zip(axes.ravel(), tlist):
+            tps = [tp for tt, tp in keys if tt == t]
+            for a, tp in enumerate(tps):
+                for b, (k, lab, col) in enumerate(POOL_KINDS):
+                    x = a * 4 + b
+                    bp = ax.boxplot([cells[c, t, tp][k]['cen']], positions=[x], widths=0.8, whis=(5, 95),
+                                    showfliers=False, patch_artist=True, medianprops={'color': 'black', 'lw': 1})
+                    bp['boxes'][0].set(facecolor=col, alpha=0.55, edgecolor=col)
+            ax.set_xticks([a * 4 + 1 for a in range(len(tps))])
+            ax.set_xticklabels([f't′ = {tp}' for tp in tps], fontsize=7)
+            ax.axhline(0, color='black', lw=0.6)
+            ax.set_title(f't = {t}')
+            ax.grid(axis='y', color='#dddddd', lw=0.5)
+        for ax in axes.ravel()[len(tlist):]:
+            ax.axis('off')
+        handles = [plt.Rectangle((0, 0), 1, 1, color=col, alpha=0.55) for _, _, col in POOL_KINDS]
+        fig.legend(handles, ['single pilot ψ_t′', 'shared pool Ĥ', 'shared pool Ĥ, leave-one-out'], loc='upper right',
+                   frameon=False, fontsize=8)
+        axes[0, 0].set_ylabel('log M̂ − log M̂_MC, centered per (class, t, t′)')
+        axes[1, 0].set_ylabel('log M̂ − log M̂_MC, centered per (class, t, t′)')
+        fig.suptitle(f'class {c}: shared pilot pool, boxes 25–75 %, whiskers 5–95 %', fontsize=9)
+        fig.tight_layout()
+        fig.savefig(figs / f'pool_centered_c{c}.png', dpi=150)
+        plt.close(fig)
+    return md
 
 
 def figures(data, stats, figs):

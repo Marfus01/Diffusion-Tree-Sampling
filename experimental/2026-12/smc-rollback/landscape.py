@@ -51,14 +51,41 @@ class Base:
         return torch.cat([self.clf.logp(x0[c:c + self.batch].view(-1, *self.diff.shape))[:, self.target].double()
                           for c in range(0, x0.shape[0], self.batch)])
 
+    def walk(self, mu, j, ends, gen):
+        """Base steps from states j with cached mu(X[j]) [P, d] down to max(ends); returns {k: (X[k], x0c(X[k]))}
+        for k in ends (all > j). Passes: max(ends) - j per row."""
+        y = mu + self.diff.sigma(j) * torch.randn(mu.shape, generator=gen, device=mu.device)
+        out = {}
+        for i in range(j + 1, max(ends) + 1):
+            m, _, x0c = self.mean(y, i)
+            if i in ends:
+                out[i] = (y, x0c)
+            if i < max(ends):
+                y = m + self.diff.sigma(i) * torch.randn(m.shape, generator=gen, device=m.device)
+        return out
+
     def advance(self, mu, j, L, gen):
         """L base steps from states j with cached mu(X[j]) [P, d]; returns log psi_{j+L} of the end states [P]."""
-        y = mu + self.diff.sigma(j) * torch.randn(mu.shape, generator=gen, device=mu.device)
-        for i in range(j + 1, j + L + 1):
-            m, _, x0c = self.mean(y, i)
-            if i < j + L:
-                y = m + self.diff.sigma(i) * torch.randn(m.shape, generator=gen, device=m.device)
-        return self.logp(x0c)
+        return self.logp(self.walk(mu, j, [j + L], gen)[j + L][1])
+
+
+def trajectories(base, S, js, gen):
+    """S base trajectories from the prior; {j: (X[j], mu, eps, x0c)} for j in js, each [S, d]."""
+    diff = base.diff
+    x = diff.prior(S, gen).flatten(1)
+    keep = {}
+    for i in range(max(js) + 1):
+        mu, eps, x0c = base.mean(x, i)
+        if i in js:
+            keep[i] = (x, mu, eps, x0c)
+        x = mu + diff.sigma(i) * torch.randn(x.shape, generator=gen, device=x.device)
+    return keep
+
+
+def generators(seed, c, dev):
+    key = seed * 100_003 + 1_000 * c
+    return {k: torch.Generator(dev).manual_seed(key + o)
+            for o, k in enumerate(('traj', 'mc', 'doit', 'child', 'pilot', 'pilot_long'))}
 
 
 def main():
@@ -95,8 +122,7 @@ def main():
     js = [n - t for t in ts]
     pilots = [int(L) for L in args.pilots.split(',')]
     sizes = [int(k) for k in args.pool_sizes.split(',')]
-    key = args.seed * 100_003 + 1_000 * c
-    gens = {k: torch.Generator(dev).manual_seed(key + o) for o, k in enumerate(('traj', 'mc', 'doit', 'child', 'pilot'))}
+    gens = generators(args.seed, c, dev)
 
     pool = torch.load(args.pool, map_location='cpu')
     perm = torch.randperm(pool['z'].shape[0], generator=torch.Generator().manual_seed(args.seed))
@@ -107,13 +133,7 @@ def main():
     lr_pool = pool['logp'][rows, c].to(dev, torch.float64)
 
     t0 = time.time()
-    x = diff.prior(S, gens['traj']).flatten(1)
-    keep = {}
-    for i in range(max(js) + 1):
-        mu, eps, x0c = base.mean(x, i)
-        if i in js:
-            keep[i] = (x, mu, eps, x0c)
-        x = mu + diff.sigma(i) * torch.randn(x.shape, generator=gens['traj'], device=dev)
+    keep = trajectories(base, S, js, gens['traj'])
     rec = {'mc': [], 'tweedie': [], 'doit': [], 'child': []} | {f'pilot{L}': [] for L in pilots}
     rec |= {f'lidar{k}_logm': [] for k in sizes} | {f'lidar{k}_ess': [] for k in sizes}
     info = {'args': vars(args), 'ts': ts, 'js': js, 'timestep': [diff.ts[j] for j in js],
