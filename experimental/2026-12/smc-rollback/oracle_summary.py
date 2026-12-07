@@ -22,8 +22,8 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 
 GROUP = {'fk': 'FK-SMC', 'das': 'FK + DAS'}
-ORC = 'la-stay_L49n32'
-ORCD = 'def0.3-stay_L49n32'
+ORC = 'la-stay_L49n16'
+ORCD = 'def0.3-stay_L49n16'
 LABEL = {'base': 'baseline', 'defplug0.3': 'defplug0.3', ORC: 'oracle', ORCD: 'oracle + def0.3',
          'la-reuse_L10n4': 'LA-reuse (10,4)', 'kp12': 'kp12'}
 CURVE = (('base', 1), ('kp2', 2), ('kp4', 4), ('kp8', 8), ('kp12', 12))
