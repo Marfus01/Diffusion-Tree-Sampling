@@ -47,6 +47,7 @@ LABEL = {k: lab for k, lab, _, _ in ESTS}
 STYLE = {k: (col, ls) for k, _, col, ls in ESTS}
 FIG_ESTS = ['tweedie', 'sf32', 'sfc4', 'sfc8', 'sfc32', 'pw4', 'pw8', 'doit32', 'lidar100', 'lidar100_avg', 'bc100',
             'bc100_avg']
+A_MIN = 1e-30
 POOLED = ('lidar50', 'lidar100', 'bc50', 'bc100')
 # per state: extra U-Net forwards without grad, U-Net forward+backward passes, classifier forwards, reward gradients
 COST = {'zero': (0, 0, 0, 0), 'tweedie': (0, 1, 1, 1), 'doit32': (0, 1, 32, 0)}
@@ -70,17 +71,24 @@ def per_state(a, Ra, Rb, B):
             'dL0_a': (Ra * gg - 2 * ga) / h, 'dL0_b': (Rb * gg - 2 * gb) / h}
 
 
+def ratio(b, a, fill):
+    """b / a, fill where a <= A_MIN: a pool estimate whose kernel ESS is 1 at every state is zero up to underflow
+    (|g|^2 down to 1e-240), and its ratio would only scale that residue."""
+    b, a = np.asarray(b, float), np.asarray(a, float)
+    return np.divide(b, a, out=np.full_like(b, fill), where=a > A_MIN)
+
+
 def cell(u, tw):
     """Statistics over the state axis 0 of per-state arrays u (and Tweedie's dL0 tw)."""
     S = u['dL0'].shape[0]
     h1, h2 = slice(0, S // 2), slice(S // 2, S)
     xf = np.empty_like(u['dL0'])
     for fit, ev in ((h1, h2), (h2, h1)):
-        c = u['Bc'][fit].mean(0) / u['A'][fit].mean(0)
+        c = ratio(u['Bc'][fit].mean(0), u['A'][fit].mean(0), 0.0)
         xf[ev] = c * c * u['A'][ev] - 2 * c * u['Bc'][ev]
     dT = u['dL0'] - (tw if u['dL0'].ndim == 1 else tw[:, None])
     return {'dL0': u['dL0'].mean(0), 'dL0_se': se(u['dL0']), 'dLT': dT.mean(0), 'dLT_se': se(dT),
-            'cstar': u['Bc'].mean(0) / u['A'].mean(0), 'xfit': xf.mean(0), 'xfit_se': se(xf),
+            'cstar': ratio(u['Bc'].mean(0), u['A'].mean(0), np.nan), 'xfit': xf.mean(0), 'xfit_se': se(xf),
             'dL0_a': u['dL0_a'].mean(0), 'dL0_b': u['dL0_b'].mean(0),
             'se_heldout': (u['dL0_a'] - u['dL0_b']).std(0, ddof=1) / (2 * np.sqrt(S)),
             'gnorm': np.median(u['gnorm'], 0)}
