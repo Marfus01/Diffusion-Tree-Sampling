@@ -7,10 +7,12 @@ kpA waits for the stage-3 configs of its cell. A worker exits when nothing is le
 --stop-after hours.
 Per unit: units/<unit>.json (metrics, re-resampled metrics, NFE, diagnostics), ends/<unit>.pt as wave1_run.py.
 Re-resampling (wave1_reresample.py): each run's K draws are drawn again uniformly, REPS replicates, mean metrics.
-Usage: python lavr_run.py --root <run dir> [--only smoke] <L2 model args> --data-path <torchvision root>
-       --pool-run <S1-run root> [--stop-after 9.5]
+--plan names the unit-plan module (units, deps, K_run, seed_key, GROUPS, N_STEPS, select_stage2/3); default lavr_plan.
+Usage: python lavr_run.py --root <run dir> [--plan lavr_plan] [--only smoke] <L2 model args>
+       --data-path <torchvision root> --pool-run <S1-run root> [--stop-after 9.5]
 """
 import argparse
+import importlib
 import json
 import os
 import threading
@@ -183,8 +185,10 @@ class Runner:
 
 
 def main():
+    global plan
     ap = argparse.ArgumentParser()
     ap.add_argument('--root', required=True)
+    ap.add_argument('--plan', default='lavr_plan')
     ap.add_argument('--only', default='all', choices=('all', 'smoke'))
     ap.add_argument('--model', default='cifar10')
     ap.add_argument('--ckpt', required=True)
@@ -200,6 +204,7 @@ def main():
     ap.add_argument('--pool-run', required=True)
     ap.add_argument('--stop-after', type=float, default=9.5, help='hours after which no new unit is taken')
     args = ap.parse_args()
+    plan = importlib.import_module(args.plan)
     root = Path(args.root)
     job = os.environ.get('SLURM_ARRAY_JOB_ID') or os.environ.get('SLURM_JOB_ID') or 'local'
     q = Queue(root, job, args.only)
