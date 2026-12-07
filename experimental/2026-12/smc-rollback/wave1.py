@@ -57,13 +57,16 @@ class Model:
         self.clf_calls = 0
 
     @torch.no_grad()
-    def eval(self, x, i, potential=True):
-        """(mu [B, d], beta_i lambda log p(c | x0c) [B] float64 or None) at state i; x [B, d]."""
+    def eval(self, x, i, potential=True, bf16=False):
+        """(mu [B, d], beta_i lambda log p(c | x0c) [B] float64 or None) at state i; x [B, d]. bf16: the U-Net pass
+        under bf16 autocast, mu and x0c returned in float32, the classifier in float32."""
         if x.shape[0] == 0:
             return x.clone(), (torch.zeros(0, dtype=torch.float64, device=x.device) if potential else None)
         mus, lrs = [], []
         for c in range(0, x.shape[0], self.batch):
-            mu, _, x0c = self.diff.mean(x[c:c + self.batch].view(-1, *self.shape), i)
+            with torch.autocast('cuda', dtype=torch.bfloat16, enabled=bf16):
+                mu, _, x0c = self.diff.mean(x[c:c + self.batch].view(-1, *self.shape), i)
+            mu, x0c = mu.float(), x0c.float()
             mus.append(mu.flatten(1))
             if potential:
                 lrs.append(self.clf.logp(x0c)[:, self.target].double())
@@ -74,9 +77,10 @@ class Model:
         return torch.cat(mus), self.beta[i] * self.lam * torch.cat(lrs)
 
 
-def block(model, mu_l, l, j, noise):
+def block(model, mu_l, l, j, noise, bf16=False):
     """New states X'[l+1..j] from the cached mu(X[l]) [P, d] with l [P] (long, all < j); noise(i, sel) gives the
-    standard normal step noise of step i for the slots sel. Returns (x'_j, mu(x'_j), log psi_j(x'_j))."""
+    standard normal step noise of step i for the slots sel. Returns (x'_j, mu(x'_j), log psi_j(x'_j)); bf16 as
+    Model.eval."""
     diff = model.diff
     y = torch.empty_like(mu_l)
     mu = mu_l.clone()
@@ -84,8 +88,8 @@ def block(model, mu_l, l, j, noise):
         sel = (l <= i).nonzero().squeeze(1)
         y[sel] = mu[sel] + diff.sigma(i) * noise(i, sel)
         if i + 1 < j:
-            mu[sel], _ = model.eval(y[sel], i + 1, potential=False)
-    mu_j, lr_j = model.eval(y, j)
+            mu[sel], _ = model.eval(y[sel], i + 1, potential=False, bf16=bf16)
+    mu_j, lr_j = model.eval(y, j, bf16=bf16)
     return y, mu_j, lr_j
 
 

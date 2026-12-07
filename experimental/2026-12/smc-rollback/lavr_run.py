@@ -148,7 +148,7 @@ class Runner:
         K_run, align = plan.K_run(u, units, root)
         spec = parse(u['cfg'])
         model = Model(self.diff, self.clf, u['cls'], a.lam, das_beta(self.diff.n_steps, plan.GROUPS[u['group']]))
-        smp = LASampler(model, spec, u['R'], K_run, plan.seed_key(u), u['K'])
+        smp = LASampler(model, spec, u['R'], K_run, plan.seed_key(u), u['K'], pilot_bf16=a.pilot_bf16)
         torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()
         t0 = time.time()
@@ -171,6 +171,7 @@ class Runner:
         t_eval = time.time() - t1
         nf = {str(k): sum(v) / len(v) for k, v in out['n_fam'].items()}
         res = {'unit': u, 'spec': spec, 'K_run': K_run, 'align': align, 'commit': self.commit,
+               'pilot_bf16': a.pilot_bf16,
                'job': os.environ.get('SLURM_JOB_ID'), 'host': os.uname().nodename, 'nfe_total': model.nfe,
                'nfe_per_run': model.nfe / u['R'], 'nfe_per_run_ratio_base': model.nfe / u['R'] / (plan.N_STEPS * u['K']),
                'clf_calls_total': model.clf_calls, 'seconds_sample': t_sample, 'seconds_eval': t_eval,
@@ -203,6 +204,7 @@ def main():
     ap.add_argument('--data-path', required=True)
     ap.add_argument('--pool-run', required=True)
     ap.add_argument('--stop-after', type=float, default=9.5, help='hours after which no new unit is taken')
+    ap.add_argument('--pilot-bf16', action='store_true', help='pilot U-Net passes under bf16 autocast')
     args = ap.parse_args()
     plan = importlib.import_module(args.plan)
     root = Path(args.root)

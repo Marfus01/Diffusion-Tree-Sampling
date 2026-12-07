@@ -16,13 +16,23 @@ Event kinds (spec['kind']):
                     log w = log a + log H - log b (0 for the mean score without alpha).
              regen: a new block from the selected parent with fresh independent noise to j',
                     log w = log a + log psi_j'(z) - log b.
+             stay:  the selected parent stays at j and the main loop continues from it with its own noise (no
+                    jump, the ESS check resumes at j + 1), log w = log a + log psi_j(x) - log b. With L >= n - 1 - j
+                    the pilots run to x_0 and H_i is the mean of n rollouts of R(x_0) = exp(lambda r(x_0)).
            noise: 'indep'; 'anti' (pilot 2m+1 of a parent uses minus the noise of pilot 2m at every step);
            'crn' (pilot k of every parent of a run uses the same noise xi_k); 'crn_anti' (both).
            alloc: 2 independent pilots per parent first, CV_i = sqrt(2) |tanh((l_i1 - l_i2) / 2)|; the remaining
            K (n - 2) pilots of a run go to the parents by systematic resampling of a_i H0_i CV_i (uniform when all are
            0); H_i, S_i over all pilots of the parent. Reuse needs independent parents and fixed pilot counts, so
            crn and alloc run with regen only.
+           flat<T> (stay only): at events with t = n - j >= T no pilots are drawn and S_i = 1, so b_i = a_i and
+           log w = log psi_j(x).
+           Diagnostics of an event with pilots, means over its runs: Spearman of H with psi_j ('rho_h_psi'), of the
+           means of the first and second halves of the pilots ('rho_halves', n even, no alloc), and the total
+           variation between the selection probabilities b / sum b and W / sum W ('tv_sel').
 NFE counts every U-Net pass (main chain, pilots, regenerated blocks); classifier calls at every potential.
+Pilot U-Net passes run under bf16 autocast when the sampler is built with pilot_bf16 (classifier in fp32); the main
+chain and regenerated blocks always run in the default precision.
 Labels for N_fam(u) at state n - u: assigned to a run's slots when the run reaches that state by a main step; a jump
 whose block (j, j'] contains it labels reuse slots by the pilot they took (copies of one pilot share it) and regen
 slots each with a new label.
@@ -49,7 +59,9 @@ def parse(cfg):
     L, n = (int(v) for v in ln.split('n'))
     techs, cont = head.rsplit('-', 1)
     spec = {'kind': 'la', 'L': L, 'n': n, 'cont': cont, 'noise': 'indep', 'score': 'mean', 'alpha': 0.0,
-            'alloc': False}
+            'alloc': False, 'flat_t': None}
+    if cont not in ('reuse', 'regen', 'stay'):
+        raise ValueError(cfg)
     for t in techs.split('+'):
         if t == 'la':
             continue
@@ -63,6 +75,8 @@ def parse(cfg):
             spec['score'] = 'rms'
         elif t == 'alloc':
             spec['alloc'] = True
+        elif t.startswith('flat'):
+            spec['flat_t'] = int(t[4:])
         else:
             raise ValueError(cfg)
     if spec['cont'] == 'reuse' and (spec['alloc'] or 'crn' in spec['noise']):
@@ -73,7 +87,18 @@ def parse(cfg):
         raise ValueError(f'{cfg}: alloc needs n >= 4 and independent pilots')
     if spec['score'] == 'rms' and n < 2:
         raise ValueError(f'{cfg}: rms needs n >= 2')
+    if spec['flat_t'] is not None and cont != 'stay':
+        raise ValueError(f'{cfg}: flat needs the stay continuation')
     return spec
+
+
+def spearman_rows(a, b):
+    """Spearman correlation of every row of a and b [r, k] (no tie correction)."""
+    ra = a.argsort(1).argsort(1).double()
+    rb = b.argsort(1).argsort(1).double()
+    ra = ra - ra.mean(1, keepdim=True)
+    rb = rb - rb.mean(1, keepdim=True)
+    return (ra * rb).sum(1) / (ra.norm(dim=1) * rb.norm(dim=1)).clamp(min=1e-12)
 
 
 def seg_lse(vals, seg, m):
@@ -87,9 +112,10 @@ def seg_lse(vals, seg, m):
 class LASampler(Sampler):
     """R independent runs of K particles, one config spec (see module docstring)."""
 
-    def __init__(self, model, spec, R, K, seed_key, k_draw):
+    def __init__(self, model, spec, R, K, seed_key, k_draw, pilot_bf16=False):
         super().__init__(model, 'base', R, K, seed_key, k_draw)
         self.spec = spec
+        self.pilot_bf16 = pilot_bf16
 
     def label_new(self, sel, k):
         """k new labels (int64) starting at next_label."""
@@ -165,6 +191,8 @@ class LASampler(Sampler):
             self.lw[sel] = new_lw
             if al > 0:
                 ev['floor_frac'] = float(((math.log1p(-al) + ls) < (math.log(al) + lbar + math.log(0.1))).double().mean())
+        elif sp['flat_t'] is not None and self.n - j >= sp['flat_t']:
+            idx = self.flat_event(j, rows, sel, log_a, ev)
         else:
             idx = self.la_event(j, rows, sel, log_a, ev)
         ev['n_parents'] = float(torch.tensor([torch.unique(v).numel() for v in idx.view(r, K)]).double().mean())
@@ -176,6 +204,23 @@ class LASampler(Sampler):
         self.last[rows] = j
         self.n_res[rows] += 1
         self.events.append(ev)
+
+    def flat_event(self, j, rows, sel, log_a, ev):
+        """S_i = 1: systematic resampling by a_i, log w = log psi_j; the runs stay at j."""
+        K, dev, n_st = self.K, self.dev, self.n
+        r = rows.numel()
+        offs = (torch.arange(r, device=dev) * K)[:, None]
+        loc = systematic_rows(log_a.view(r, K), K, self.rgen)
+        pl = (loc + offs).flatten()
+        idx = sel[pl]
+        lr_par = self.lr[sel][pl]
+        self.take(sel, idx)
+        self.lw[sel] = lr_par
+        for u in LABEL_T:
+            if n_st - u == j:
+                self.labels[u][sel] = self.label_new(sel, sel.numel())
+        ev.update({'jump_to': j, 'pilots': 0, 'flat': True})
+        return idx
 
     def pilot_noise(self, r, n_par, n):
         """noise(i, s) for blocks of r runs x n_par parents x n pilots (rows parent-major, pilot k fastest)."""
@@ -201,18 +246,21 @@ class LASampler(Sampler):
         r = rows.numel()
         n = sp['n']
         jp = min(j + sp['L'], n_st - 1)
+        jc = j if sp['cont'] == 'stay' else jp
+        bf = self.pilot_bf16
         rK = r * K
         offs = (torch.arange(r, device=dev) * K)[:, None]
         mu_sel = self.mu[sel]
         if not sp['alloc']:
             par = torch.arange(rK, device=dev).repeat_interleave(n)
             z, muz, lrz = block(self.m, mu_sel[par], torch.full((rK * n,), j, device=dev, dtype=torch.long), jp,
-                                self.pilot_noise(r, K, n))
+                                self.pilot_noise(r, K, n), bf16=bf)
             cnt = torch.full((rK,), n, device=dev, dtype=torch.long)
         else:
             par0 = torch.arange(rK, device=dev).repeat_interleave(2)
             z0, muz0, lr0 = block(self.m, mu_sel[par0], torch.full((rK * 2,), j, device=dev, dtype=torch.long), jp,
-                                  lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=dev))
+                                  lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=dev),
+                                  bf16=bf)
             l2 = lr0.view(rK, 2)
             cv = math.sqrt(2) * torch.tanh((l2[:, 0] - l2[:, 1]).abs() / 2)
             lq = (log_a + lme(l2, 1) + cv.log()).view(r, K)
@@ -222,7 +270,8 @@ class LASampler(Sampler):
             loc = systematic_rows(lq, m_extra, self.rgen)
             par1 = (loc + offs).flatten().sort().values
             z1, muz1, lr1 = block(self.m, mu_sel[par1], torch.full((par1.numel(),), j, device=dev, dtype=torch.long),
-                                  jp, lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=dev))
+                                  jp, lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=dev),
+                                  bf16=bf)
             par = torch.cat([par0, par1])
             z, muz, lrz = torch.cat([z0, z1]), torch.cat([muz0, muz1]), torch.cat([lr0, lr1])
             cnt = torch.bincount(par, minlength=rK)
@@ -247,13 +296,21 @@ class LASampler(Sampler):
             g = c @ c.transpose(1, 2)
             off = ~torch.eye(K, dtype=torch.bool, device=dev)
             ev['pilot_corr_median'] = float(torch.stack([gq[off].float().median() for gq in g]).mean())
+            if n % 2 == 0:
+                h1 = lme(lz[:, :, :n // 2], 2)
+                h2 = lme(lz[:, :, n // 2:], 2)
+                ev['rho_halves'] = float(spearman_rows(h1, h2).mean())
+        ev['rho_h_psi'] = float(spearman_rows(log_h.view(r, K), self.lr[sel].view(r, K)).mean())
+        p_b = torch.softmax(log_b.view(r, K), 1)
+        p_w = torch.softmax(self.lw[sel].view(r, K), 1)
+        ev['tv_sel'] = float(0.5 * (p_b - p_w).abs().sum(1).mean())
         loc = systematic_rows(log_b.view(r, K), K, self.rgen)
         pl = (loc + offs).flatten()
         idx = sel[pl]
         # label states: at j itself every slot gets a new label after the selection (wave-1 convention); inside
         # (j, j'] reuse slots are labelled by their pilot, regen slots each anew
         at_j = [u for u in LABEL_T if n_st - u == j]
-        inside = [u for u in LABEL_T if j < n_st - u <= jp]
+        inside = [u for u in LABEL_T if j < n_st - u <= jc]
         old_lab = {u: lab[idx].clone() for u, lab in self.labels.items()}
         if sp['cont'] == 'reuse':
             start = pl * n
@@ -265,6 +322,10 @@ class LASampler(Sampler):
             base_lab = self.next_label
             self.next_label += rK * n
             pilot_lab = base_lab + pick
+        elif sp['cont'] == 'stay':
+            new_x, new_mu, new_lr = self.x[sel][pl], self.mu[sel][pl], self.lr[sel][pl]
+            new_lw = log_a[pl] + new_lr - log_b[pl]
+            pilot_lab = None
         else:
             new_x, new_mu, new_lr = block(self.m, mu_sel[pl], torch.full((rK,), j, device=dev, dtype=torch.long), jp,
                                           lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen,
@@ -279,9 +340,9 @@ class LASampler(Sampler):
             else:
                 self.labels[u][sel] = old_lab[u]
         self.x[sel], self.mu[sel], self.lr[sel], self.lw[sel] = new_x, new_mu, new_lr, new_lw
-        self.pos[rows] = jp
-        self.skip[rows] = jp
-        ev.update({'jump_to': jp, 'pilots': int(lrz.numel()),
+        self.pos[rows] = jc
+        self.skip[rows] = jc
+        ev.update({'jump_to': jc, 'pilots': int(lrz.numel()),
                    'cv2_after': float((K / (1 / (torch.softmax(new_lw.view(r, K), 1) ** 2).sum(1)) - 1).mean())})
         return idx
 
@@ -293,7 +354,7 @@ def summary(events):
         return out
     tw = sum(e['runs'] for e in events)
     for key in ('ess_before', 'ess_after_frac', 'n_parents', 'cv2_after', 'pilot_corr_median', 'floor_frac',
-                'alloc_zero_extra', 'alloc_cv_zero'):
+                'alloc_zero_extra', 'alloc_cv_zero', 'rho_h_psi', 'rho_halves', 'tv_sel'):
         ks = [(e[key], e['runs']) for e in events if key in e]
         if ks:
             out[key] = sum(v * q for v, q in ks) / sum(q for _, q in ks)
