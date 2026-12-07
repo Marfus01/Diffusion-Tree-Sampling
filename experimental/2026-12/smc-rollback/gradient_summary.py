@@ -7,7 +7,7 @@ Bc = <g, G_a + G_b> / B, and
   dLT  = dL0 - dL0(tweedie)                         L(g) - L(Tweedie),
   D    = <G_a, G_b> / ((B/2)^2 M_mc)                |grad M|^2 / M, so -D estimates L(grad log M) - L(0).
 Per (class, t) and estimator, means over states with standard errors (sd / sqrt(S)); c* = mean Bc / mean A over all
-states; min_c dL0 cross-fitted: c* from one half of the states, dL0 at that c on the other, both ways, averaged over
+states with the linearised standard error se(Bc - c* A) / mean A; min_c dL0 cross-fitted: c* from one half of the states, dL0 at that c on the other, both ways, averaged over
 all states. Held-out noise: sd(dL0_a - dL0_b) / (2 sqrt(S)), the part of the standard error of mean dL0 that comes
 from the held-out pairs. Single-pool estimators (lidar<n>, bc<n>) give each statistic per pool and report the median
 over the pools.
@@ -86,9 +86,11 @@ def cell(u, tw):
     for fit, ev in ((h1, h2), (h2, h1)):
         c = ratio(u['Bc'][fit].mean(0), u['A'][fit].mean(0), 0.0)
         xf[ev] = c * c * u['A'][ev] - 2 * c * u['Bc'][ev]
+    cstar = ratio(u['Bc'].mean(0), u['A'].mean(0), np.nan)
     dT = u['dL0'] - (tw if u['dL0'].ndim == 1 else tw[:, None])
     return {'dL0': u['dL0'].mean(0), 'dL0_se': se(u['dL0']), 'dLT': dT.mean(0), 'dLT_se': se(dT),
-            'cstar': ratio(u['Bc'].mean(0), u['A'].mean(0), np.nan), 'xfit': xf.mean(0), 'xfit_se': se(xf),
+            'cstar': cstar, 'cstar_se': ratio(se(u['Bc'] - np.nan_to_num(cstar) * u['A']), u['A'].mean(0), np.nan),
+            'xfit': xf.mean(0), 'xfit_se': se(xf),
             'dL0_a': u['dL0_a'].mean(0), 'dL0_b': u['dL0_b'].mean(0),
             'se_heldout': (u['dL0_a'] - u['dL0_b']).std(0, ddof=1) / (2 * np.sqrt(S)),
             'gnorm': np.median(u['gnorm'], 0)}
@@ -182,7 +184,7 @@ def write_md(an, stats, data):
     L.append('')
     metrics = [('dL0', 'dL0_se', '$L(\\hat g)-L(0)$，均值 ± 标准误'),
                ('dLT', 'dLT_se', '$L(\\hat g)-L(\\text{Tweedie})$，均值 ± 标准误'),
-               ('cstar', None, '$c^*=B/A$（全部状态）'),
+               ('cstar', 'cstar_se', '$c^*=B/A$（全部状态），± 线性化标准误 $\\mathrm{se}(B_i-c^*A_i)/\\bar A$'),
                ('xfit', 'xfit_se', '$\\min_cL-L(0)$，$c^*$ 在一半状态上估计、在另一半上评估，均值 ± 标准误')]
     for c in classes:
         ts = ts_of[c]
@@ -200,9 +202,6 @@ def write_md(an, stats, data):
                 rows.append(['zero'] + [pm(-stats[(c, t)]['tweedie']['dL0'], stats[(c, t)]['tweedie']['dL0_se'])
                                         for t in ts])
             L += [table(['估计'] + [f'$t={t}$' for t in ts], rows), '']
-        L += [f'## 类 {c}：$-(L(\\hat g)-L(0))/\\hat D$（oracle 的改进为 1）', '']
-        rows = [[LABEL[k]] + [fmt(-stats[(c, t)][k]['dL0'] / -stats[(c, t)]['_D'][0], 2) for t in ts] for k in LABEL]
-        L += [table(['估计'] + [f'$t={t}$' for t in ts], rows), '']
     L += ['## 损失估计的噪声', '',
           '留出样本两半（各 B/2 对）分别算出的 $L(\\hat g)-L(0)$ 均值；「留出噪声」为 $\\mathrm{sd}(\\Delta_a-\\Delta_b)/(2\\sqrt S)$，'
           '「总标准误」为 64 对时的标准误（含状态间差异）。', '']
@@ -266,8 +265,8 @@ def figures(stats, data, figs):
         ts = data[c]['ts']
         for k in FIG_ESTS:
             col, ls = STYLE[k]
-            ax.plot(ts, [stats[(c, t)][k]['cstar'] for t in ts], color=col, ls=ls, marker='o', ms=3, lw=1.2,
-                    label=LABEL[k])
+            ax.errorbar(ts, [stats[(c, t)][k]['cstar'] for t in ts], yerr=[stats[(c, t)][k]['cstar_se'] for t in ts],
+                        color=col, ls=ls, marker='o', ms=3, capsize=2, lw=1.2, label=LABEL[k])
         ax.axhline(1, color=GRAY, lw=0.8)
         ax.axhline(0, color=GRAY, lw=0.5)
         ax.set_yscale('symlog', linthresh=0.1)
