@@ -380,9 +380,10 @@ def summary(events):
     tw = sum(e['runs'] for e in events)
     for key in ('ess_before', 'ess_after_frac', 'n_parents', 'cv2_after', 'pilot_corr_median', 'floor_frac',
                 'alloc_zero_extra', 'alloc_cv_zero', 'rho_h_psi', 'rho_halves', 'tv_sel'):
-        ks = [(e[key], e['runs']) for e in events if key in e]
+        ks = [(e[key], e.get(key + '_runs', e['runs'])) for e in events if key in e]
         if ks:
             out[key] = sum(v * q for v, q in ks) / sum(q for _, q in ks)
+            out[key + '_runs'] = sum(q for _, q in ks)
     out['nfe_moves'] = sum(e['nfe_moves'] for e in events)
     out['run_events'] = tw
     out['first_state'] = min(e['state'] for e in events)

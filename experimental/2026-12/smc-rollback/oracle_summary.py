@@ -22,6 +22,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 
 GROUP = {'fk': 'FK-SMC', 'das': 'FK + DAS'}
+REPRO = 's1_fk_c1_K16_base_s0'
 ORC = 'la-stay_L49n16'
 ORCD = 'def0.3-stay_L49n16'
 LABEL = {'base': 'baseline', 'defplug0.3': 'defplug0.3', ORC: 'oracle', ORCD: 'oracle + def0.3',
@@ -105,9 +106,12 @@ def main():
     lines = ['# 排序上界的端到端检验：结果汇总', '']
     repro = []
     for name in sorted(set(vr) & set(new)):
-        same = all(vr[name]['metrics'][k] == new[name]['metrics'][k] for k in vr[name]['metrics'])
-        same_ev = vr[name]['n_resample_mean'] == new[name]['n_resample_mean']
-        repro.append(f'{name}：指标逐位一致 {same}，平均事件数一致 {same_ev}')
+        a, b = vr[name], new[name]
+        checks = {k: a[k] == b[k] for k in ('metrics', 'metrics_rr', 'nfe_total', 'n_resample_mean', 'ess_final_runs',
+                                            'n_fam_runs')}
+        repro.append(f'{name}：' + '，'.join(f'{k} {"一致" if v else "不一致"}' for k, v in checks.items()))
+    if REPRO not in new:
+        repro.append(f'{REPRO} 不在本批结果中')
     keep = {**{k: v for k, v in new.items()}, **{k: v for k, v in vr.items()
                                                  if v['unit']['cfg'] in ('base', 'defplug0.3', 'kp2', 'kp4', 'kp8',
                                                                          'kp12', 'la-reuse_L10n4')}}
@@ -151,7 +155,9 @@ def main():
                 sides = {}
                 for key in KEYS:
                     for c in (1, 3):
-                        sa, sb = cell_stats(cell, g, K, c, a, key), cell_stats(cell, g, K, c, b, key)
+                        common = set(cell.get((g, K, c, a), {})) & set(cell.get((g, K, c, b), {}))
+                        sa = cell_stats(cell, g, K, c, a, key, seeds=common)
+                        sb = cell_stats(cell, g, K, c, b, key, seeds=common)
                         if sa and sb:
                             sides.setdefault(key, {})[c] = side(sa, sb)
                 if not sides:
@@ -159,18 +165,19 @@ def main():
                 lines.append(f"| {GROUP[g]} | {K} | {LABEL[a]} / {LABEL[b]} | "
                              f"{'/'.join(sym[sides.get('kid_pi', {}).get(c, 0)] for c in (1, 3))} | "
                              f"{'/'.join(sym[sides.get('cmmd_pi', {}).get(c, 0)] for c in (1, 3))} | {verdict(sides)} |")
-    lines += ['', '## 相对加粒子曲线（seed 0–2 的均值；kp12 为曲线的最大点）', '',
+    ctx = sorted({s for (g, K, c, cfg), rs in cell.items() if cfg == ORC for s in rs}) or [0, 1, 2]
+    lines += ['', f'## 相对加粒子曲线（seed {", ".join(map(str, ctx))} 的均值；kp12 为曲线的最大点）', '',
               '| 组 | $K$ | 类 | 配置 | NFE 倍数 | KID | KID / kp12 | CMMD | CMMD / kp12 |', '|---|---|---|---|---|---|---|---|---|']
     for g in GROUP:
         for K in (16, 64):
             for c in (1, 3):
                 for cfg in ('base', 'kp2', 'kp4', 'kp8', 'kp12', 'defplug0.3', 'la-reuse_L10n4', ORC, ORCD):
-                    sk = cell_stats(cell, g, K, c, cfg, 'kid_pi', seeds=(0, 1, 2))
+                    sk = cell_stats(cell, g, K, c, cfg, 'kid_pi', seeds=ctx)
                     if sk is None:
                         continue
-                    sc = cell_stats(cell, g, K, c, cfg, 'cmmd_pi', seeds=(0, 1, 2))
-                    k12 = cell_stats(cell, g, K, c, 'kp12', 'kid_pi', seeds=(0, 1, 2))
-                    c12 = cell_stats(cell, g, K, c, 'kp12', 'cmmd_pi', seeds=(0, 1, 2))
+                    sc = cell_stats(cell, g, K, c, cfg, 'cmmd_pi', seeds=ctx)
+                    k12 = cell_stats(cell, g, K, c, 'kp12', 'kid_pi', seeds=ctx)
+                    c12 = cell_stats(cell, g, K, c, 'kp12', 'cmmd_pi', seeds=ctx)
                     lines.append(f'| {GROUP[g]} | {K} | {c} | {LABEL.get(cfg, cfg)} | {nfe(cell, g, K, c, cfg):.2f} | '
                                  f'{sk[0]:.2f} ± {sk[1]:.2f} | {sk[0] / k12[0]:.2f} | {sc[0]:.4f} ± {sc[1]:.4f} | '
                                  f'{sc[0] / c12[0]:.2f} |')

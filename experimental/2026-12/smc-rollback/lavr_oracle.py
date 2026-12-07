@@ -10,6 +10,9 @@ No dependencies, no stage selections; K_run = K.
 """
 from lavr_plan import GROUPS, N_STEPS, seed_key, select_stage2, select_stage3, unit  # noqa: F401
 
+STAGED = False
+REPRO = 's1_fk_c1_K16_base_s0'
+
 CLASSES = (1, 3)
 K12 = (16, 64)
 ORACLE_CFGS = ('la-stay_L49n16',)

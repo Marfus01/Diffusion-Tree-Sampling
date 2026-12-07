@@ -8,6 +8,7 @@ kpA waits for the stage-3 configs of its cell. A worker exits when nothing is le
 Per unit: units/<unit>.json (metrics, re-resampled metrics, NFE, diagnostics), ends/<unit>.pt as wave1_run.py.
 Re-resampling (wave1_reresample.py): each run's K draws are drawn again uniformly, REPS replicates, mean metrics.
 --plan names the unit-plan module (units, deps, K_run, seed_key, GROUPS, N_STEPS, select_stage2/3); default lavr_plan.
+A plan with STAGED = False has a fixed unit list and no stage selections.
 Usage: python lavr_run.py --root <run dir> [--plan lavr_plan] [--only smoke] <L2 model args>
        --data-path <torchvision root> --pool-run <S1-run root> [--stop-after 9.5]
 """
@@ -105,7 +106,7 @@ class Queue:
 
     def advance(self):
         """Write the next stage selection when its predecessor is finished; True if a new stage appeared."""
-        if self.only == 'smoke':
+        if self.only == 'smoke' or not getattr(plan, 'STAGED', True):
             return False
         n_before = len(self.units)
         self.refresh()
