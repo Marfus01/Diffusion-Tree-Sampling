@@ -4,7 +4,8 @@
   perturb0  <cfg> and <cfg>@perturb0 (run 0's score stream reseeded) must agree bit for bit on runs 1..R-1 in the same
             per-run quantities, and differ on run 0;
   bridge    along one base chain of 64 particles, at every state j in [1, n - 2] the bridge of oan.py with z = x0c(x_j)
-            and s' = t - 1 against the base step mu(x_j) + sigma_j e on the same noise e (max abs difference).
+            and s' = t - 1 against the base step mu(x_j) + sigma_j e on the same noise e (max abs difference below
+            BRIDGE_TOL).
 Writes <out>/check_<cfg>.json and exits non-zero when a check fails.
 Usage: python oan_check.py <L2 model args> --cfg all-fwd --out <dir> [--cls 1 --seed 0]
 """
@@ -17,7 +18,7 @@ from pathlib import Path
 import torch
 
 import oan_plan as plan
-from oan import OASampler, parse
+from oan import OASampler, bridge_coef, parse
 from rollback_diag import Classifier, TFGDiffusion, use_tf32
 from schedule_diag import das_beta
 from wave1 import Model
@@ -35,8 +36,11 @@ def per_run(out, q, K):
     d = out['draws']
     dq = d[(d >= q * K) & (d < (q + 1) * K)]
     return {'x0': out['x0'][s], 'lr': out['lr'][s], 'log_w': out['log_w'][q], 'draws': dq,
-            'ess': torch.tensor(out['ess'][q]), 'n_res': torch.tensor(out['n_resample'][q]),
-            'n_fam': torch.tensor([out['n_fam'][u][q] for u in sorted(out['n_fam'])])}
+            'ess': torch.tensor(out['ess'][q], dtype=torch.float64), 'n_res': torch.tensor(out['n_resample'][q]),
+            'n_fam': torch.tensor([out['n_fam'][u][q] for u in sorted(out['n_fam'])], dtype=torch.float64)}
+
+
+BRIDGE_TOL = 1e-5  # float32 rounding of the two formulas on states of order 1
 
 
 def bridge_step(diff, K=64, seed=0):
@@ -50,10 +54,7 @@ def bridge_step(diff, K=64, seed=0):
             mu, eps, x0c = diff.mean(x, j)
             e = torch.randn(x.shape, generator=g, device='cuda')
             if 1 <= j <= n - 2:
-                a_t, a_s = diff.abar[j], diff.abar[j + 1]
-                c_z = math.sqrt(a_s) * (1 - a_t / a_s) / (1 - a_t)
-                c_x = math.sqrt(a_t / a_s) * (1 - a_s) / (1 - a_t)
-                v = (1 - a_s) * (1 - a_t / a_s) / (1 - a_t)
+                c_z, c_x, v = bridge_coef(diff.abar[j], diff.abar[j + 1])
                 xb = c_z * diff.x0_hat(x, eps, j).clamp(-1, 1) + c_x * x + math.sqrt(v) * e
                 out[n - j] = float((xb - (mu + diff.sigma(j) * e)).abs().max())
             x = mu + diff.sigma(j) * e
@@ -101,7 +102,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / f'check_{a.cfg}.json').write_text(json.dumps(res, indent=1))
     print(json.dumps(res), flush=True)
-    ok = res['noscore']['all_equal'] and res['perturb0']['others_equal'] and res['perturb0']['run0_differs']
+    br = list(res['bridge_vs_step_maxabs'].values())
+    res['bridge_ok'] = all(math.isfinite(v) and v < BRIDGE_TOL for v in br)
+    ok = (res['noscore']['all_equal'] and res['perturb0']['others_equal'] and res['perturb0']['run0_differs']
+          and res['bridge_ok'])
     sys.exit(0 if ok else 1)
 
 

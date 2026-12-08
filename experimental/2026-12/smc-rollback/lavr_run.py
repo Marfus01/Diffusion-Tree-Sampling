@@ -8,8 +8,8 @@ kpA waits for the stage-3 configs of its cell. A worker exits when nothing is le
 Per unit: units/<unit>.json (metrics, re-resampled metrics, NFE, diagnostics), ends/<unit>.pt as wave1_run.py.
 Re-resampling (wave1_reresample.py): each run's K draws are drawn again uniformly, REPS replicates, mean metrics.
 --plan names the unit-plan module (units, deps, K_run, seed_key, GROUPS, N_STEPS, select_stage2/3, optional smoke);
-default lavr_plan. Samplers and config names from oan.py (orr, rr and lavr configs included, all under oan.py's per-run
-streams).
+default lavr_plan. Samplers and config names from orr.py (rr and lavr configs included, base and kp unchanged), or from
+oan.py (per-run streams for every config) when the plan sets SAMPLER = 'oan'.
 A plan with STAGED = False has a fixed unit list and no stage selections.
 Usage: python lavr_run.py --root <run dir> [--plan lavr_plan] [--only smoke] <L2 model args>
        --data-path <torchvision root> --pool-run <S1-run root> [--stop-after 9.5]
@@ -26,7 +26,8 @@ from pathlib import Path
 import torch
 
 import lavr_plan as plan
-from oan import OASampler as LASampler, parse, summary
+import oan
+import orr
 from metrics_eval import to_u8
 from rollback_diag import Classifier, TFGDiffusion, use_tf32
 from schedule_diag import das_beta
@@ -152,9 +153,11 @@ class Runner:
     def run_unit(self, u, root, units):
         a = self.args
         K_run, align = plan.K_run(u, units, root)
-        spec = parse(u['cfg'])
+        mod = oan if getattr(plan, 'SAMPLER', 'orr') == 'oan' else orr
+        spec = mod.parse(u['cfg'])
         model = Model(self.diff, self.clf, u['cls'], a.lam, das_beta(self.diff.n_steps, plan.GROUPS[u['group']]))
-        smp = LASampler(model, spec, u['R'], K_run, plan.seed_key(u), u['K'], pilot_bf16=a.pilot_bf16)
+        sampler = oan.OASampler if mod is oan else orr.ORSampler
+        smp = sampler(model, spec, u['R'], K_run, plan.seed_key(u), u['K'], pilot_bf16=a.pilot_bf16)
         torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()
         t0 = time.time()
@@ -185,7 +188,7 @@ class Runner:
                'ess_final_mean': sum(out['ess']) / len(out['ess']),
                'ess_final_frac_mean': sum(out['ess']) / len(out['ess']) / K_run,
                'n_fam_mean': nf, 'n_resample_mean': sum(out['n_resample']) / len(out['n_resample']),
-               'metrics': met, 'metrics_rr': met_rr, 'moves': summary(out['events']), 'events': out['events'],
+               'metrics': met, 'metrics_rr': met_rr, 'moves': mod.summary(out['events']), 'events': out['events'],
                'ess_final_runs': out['ess'], 'n_fam_runs': {str(k): v for k, v in out['n_fam'].items()}}
         atomic_write(root / 'units' / f"{u['name']}.json", res, 'json')
         return res

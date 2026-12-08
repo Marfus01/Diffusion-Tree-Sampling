@@ -14,7 +14,7 @@ cheap_lookahead.grid(j, n, 8) (as odenoise.py);
 readings log p(c | x0c(x^(f), j_s)), untempered.
 Output: oan_offline_c<c>.npz with seeds, ts, ss, ms, fwd and bridge [P, T, M, S, F], half [P, T, S, N_HALF],
 mj<M>_mid and mj<M>_end [P, T, S, N];
-oan_offline_c<c>.json with the replay checks.
+oan_offline_c<c>.json with the replay checks (the job stops when the Tweedie or forward readings differ from odenoise.py).
 Usage: python oan_offline.py <L2 model args> --target c --odenoise <odenoise run> --out <dir>
 """
 import argparse
@@ -89,8 +89,10 @@ def main():
         keep = landscape.trajectories(base, S, js, landscape.generators(seed, c, dev)['traj'])
         for ti, (t, j, s) in enumerate(zip(ts, js, ss)):
             xj, _, eps, x0c = keep[j]
-            info['replay_tweedie_maxdiff'][f's{seed}_t{t}'] = float(
-                np.abs(base.logp(x0c).cpu().numpy() - od['tweedie'][pi, ti]).max())
+            d = float(np.abs(base.logp(x0c).cpu().numpy() - od['tweedie'][pi, ti]).max())
+            info['replay_tweedie_maxdiff'][f's{seed}_t{t}'] = d
+            if d != 0.0:
+                raise RuntimeError(f'Tweedie replay differs from odenoise.py at seed {seed}, t={t}: {d}')
             g = torch.Generator(dev).manual_seed(key + 600 + t)
             noise = torch.randn((S * F, diff.d), generator=g, device=dev)
             js_ = n - s
@@ -106,7 +108,10 @@ def main():
                 _, _, x0s = base.mean(xs, js_)
                 rec['fwd'][pi, ti, mi] = base.logp(x0s).view(S, F).cpu().numpy()
                 stored = od['ons'][pi, ti, o_ms.index(m), o_ss.index(s)]
-                info['replay_fwd_maxdiff'][f's{seed}_t{t}_m{m}'] = float(np.abs(rec['fwd'][pi, ti, mi] - stored).max())
+                d = float(np.abs(rec['fwd'][pi, ti, mi] - stored).max())
+                info['replay_fwd_maxdiff'][f's{seed}_t{t}_m{m}'] = d
+                if d != 0.0:
+                    raise RuntimeError(f'forward readings differ from odenoise.py at seed {seed}, t={t}, m={m}: {d}')
                 xb = c_z * zr + c_x * xr + math.sqrt(v) * noise
                 _, _, x0b = base.mean(xb, js_)
                 rec['bridge'][pi, ti, mi] = base.logp(x0b).view(S, F).cpu().numpy()

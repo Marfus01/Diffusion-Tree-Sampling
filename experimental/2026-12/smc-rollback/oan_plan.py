@@ -8,6 +8,7 @@ old-tempering ablation last of each seed.
 from lavr_plan import GROUPS, N_STEPS, seed_key, select_stage2, select_stage3, unit  # noqa: F401
 
 STAGED = False
+SAMPLER = 'oan'
 K = 64
 MJ_CFG = 'all-mj3n8'  # (M, N) of the multi-jump bridge: the highest mean NRM of oan_offline_summary.py
 CLASSES = (1, 3)
