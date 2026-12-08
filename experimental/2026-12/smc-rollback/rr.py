@@ -28,7 +28,8 @@ Rescue (kind 'rescue', config 'resc<tier>[cap]'): at events with t in a tier seg
   log w = log a_i + log psi_{j0+k}(z) - log(a_i H_i), the run moves to j0 + k and its ESS is next checked after it.
   Outside the segments the event is the plain resampling by W.
 Other configs (base, kp<m>, lavr configs) run as lavr.LASampler; base and kp are bit-identical to it.
-NFE counts every U-Net pass (main chain, pilots, catch-up paths, regenerated blocks).
+NFE counts every U-Net pass (main chain, pilots, catch-up paths, regenerated blocks). With pilot_bf16 only the pilot
+passes run under bf16 autocast; catch-up paths and regenerated blocks enter the chain and keep the default precision.
 Labels for N_fam(u) at state n - u (lavr convention): a catch-up occurrence gets a new label for a label state inside
 (j0, j), its lazy parent's label for an earlier one, and one new label per lazy parent when the label state is j0.
 """
@@ -186,7 +187,8 @@ class RRSampler(LASampler):
             par = didx.repeat_interleave(N_PIL)
             seg = torch.arange(didx.numel(), device=dev).repeat_interleave(N_PIL)
             _, _, lrz = block(self.m, self.mu[sel][par], torch.full((par.numel(),), j, device=dev, dtype=torch.long),
-                              jend, lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=dev))
+                              jend, lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=dev),
+                              bf16=self.pilot_bf16)
             log_h = torch.full((r * K,), float('nan'), dtype=torch.float64, device=dev)
             log_h[didx] = seg_lse(lrz, seg, didx.numel()) - math.log(N_PIL)
             log_h = log_h.view(r, K)
@@ -317,7 +319,8 @@ class RRSampler(LASampler):
             par = pidx.repeat_interleave(n_p)
             segid = torch.arange(pidx.numel(), device=dev).repeat_interleave(n_p)
             _, _, lrz = block(self.m, self.mu[sel][par], torch.full((par.numel(),), j, device=dev, dtype=torch.long),
-                              jp, lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=dev))
+                              jp, lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=dev),
+                              bf16=self.pilot_bf16)
             log_h[pidx] = seg_lse(lrz, segid, pidx.numel()) - math.log(n_p)
         nfe_pil = self.m.nfe - nfe0
         log_b = la + log_h.view(r, K)
