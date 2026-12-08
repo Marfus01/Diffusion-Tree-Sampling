@@ -189,8 +189,8 @@ def main():
 
     lines += ['## 主表：对 FK + DAS 的配对比值与判定', '',
               '配对比值为两类 × seed 的几何平均，括号内为更好的对数 / 对数。判定列为 KID 两类 | CMMD 两类（类 1/类 3）与总判定。', '',
-              '| 配置 | NFE 倍数（类 1 / 类 3） | KID 比值 | CMMD 比值 | 对 FK + DAS | 判定 | 对同 NFE 加粒子 | 判定 |',
-              '|---|---|---|---|---|---|---|---|']
+              '| 配置 | NFE 倍数（类 1 / 类 3） | KID 比值 | CMMD 比值 | 对 FK + DAS：KID | CMMD | 判定 | '
+              '对同 NFE 加粒子：KID | CMMD | 判定 |', '|---|---|---|---|---|---|---|---|---|---|']
     for cfg in METHODS + CURVE[1:]:
         if not any(cell.get((c, cfg)) for c in CLASSES):
             continue
@@ -198,14 +198,14 @@ def main():
         sb, sc = sides_vs(cell, cfg, 'base'), (sides_vs(cell, cfg) if cfg in METHODS else {})
         nf = ' / '.join(f'{nfe(cell, c, cfg):.2f}' for c in CLASSES if cell.get((c, cfg)))
         lines.append(f'| {LABEL[cfg]} | {nf} | {fmt_p(pk, True)} | {fmt_p(pc, True)} | {sides_str(sb)} | {verdict(sb)} | '
-                     + (f'{sides_str(sc)} | {verdict(sc)} |' if sc else '— | — |'))
+                     + (f'{sides_str(sc)} | {verdict(sc)} |' if sc else '— | — | — |'))
     lines += ['', '## 分类的配对比值', '', '| 配置 | 类 | KID 比值 | CMMD 比值 |', '|---|---|---|---|']
     for cfg in METHODS:
         for c in CLASSES:
             pk, pc = paired(cell, cfg, 'base', 'kid_pi', (c,)), paired(cell, cfg, 'base', 'cmmd_pi', (c,))
             if pk:
                 lines.append(f'| {LABEL[cfg]} | {c} | {fmt_p(pk)} | {fmt_p(pc)} |')
-    lines += ['', '## 方法之间', '', '| 比较 | KID 比值 | CMMD 比值 | 判定（KID \\| CMMD） | 判定 |', '|---|---|---|---|---|']
+    lines += ['', '## 方法之间', '', '| 比较 | KID 比值 | CMMD 比值 | KID 两类 | CMMD 两类 | 判定 |', '|---|---|---|---|---|---|']
     for a, b in PAIRS:
         pk, pc = paired(cell, a, b, 'kid_pi'), paired(cell, a, b, 'cmmd_pi')
         if pk is None:
@@ -268,8 +268,8 @@ def main():
                          f"{pil:.3f} | {cu:.3f} |")
 
     # event-time distribution of the methods
-    lines += ['', '## 事件时刻分布（全部运行的事件数，按 $t$ 段）', '', '| 类 | 配置 | ≥30 | 20–29 | 13–19 | 7–12 | 2–6 |',
-              '|---|---|---|---|---|---|---|']
+    lines += ['', '## 事件时刻分布（全部运行的事件数，按 $t$ 段；末列为按普通 resampling 处理的事件比例）', '',
+              '| 类 | 配置 | ≥30 | 20–29 | 13–19 | 7–12 | 2–6 | 普通 resampling |', '|---|---|---|---|---|---|---|---|']
     bins = ((49, 30), (29, 20), (19, 13), (12, 7), (6, 2))
     for c in CLASSES:
         for cfg in ('base',) + METHODS:
@@ -277,13 +277,17 @@ def main():
             if not rs:
                 continue
             cnt = [0] * len(bins)
+            n_plain = n_all = 0
             for r in rs:
                 for e in r['events']:
+                    n_all += e['runs']
+                    n_plain += e['runs'] if e.get('plain') else 0
                     t = 50 - e['state']
                     for b, (hi, lo) in enumerate(bins):
                         if lo <= t <= hi:
                             cnt[b] += e['runs']
-            lines.append(f"| {c} | {LABEL[cfg]} | " + ' | '.join(str(x) for x in cnt) + ' |')
+            lines.append(f"| {c} | {LABEL[cfg]} | " + ' | '.join(str(x) for x in cnt)
+                         + (f' | {n_plain / n_all:.2f} |' if cfg != 'base' and n_all else ' | — |'))
 
     fig, axs = plt.subplots(2, 2, figsize=(12, 8))
     marks = dict(zip(METHODS, ('o', 's', '^', 'v', 'P', 'D', 'X', '*')))
