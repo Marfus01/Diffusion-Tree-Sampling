@@ -7,7 +7,8 @@ kpA waits for the stage-3 configs of its cell. A worker exits when nothing is le
 --stop-after hours.
 Per unit: units/<unit>.json (metrics, re-resampled metrics, NFE, diagnostics), ends/<unit>.pt as wave1_run.py.
 Re-resampling (wave1_reresample.py): each run's K draws are drawn again uniformly, REPS replicates, mean metrics.
---plan names the unit-plan module (units, deps, K_run, seed_key, GROUPS, N_STEPS, select_stage2/3); default lavr_plan.
+--plan names the unit-plan module (units, deps, K_run, seed_key, GROUPS, N_STEPS, select_stage2/3, optional smoke);
+default lavr_plan. Samplers and config names from rr.py (lavr configs included, base and kp unchanged).
 A plan with STAGED = False has a fixed unit list and no stage selections.
 Usage: python lavr_run.py --root <run dir> [--plan lavr_plan] [--only smoke] <L2 model args>
        --data-path <torchvision root> --pool-run <S1-run root> [--stop-after 9.5]
@@ -24,7 +25,7 @@ from pathlib import Path
 import torch
 
 import lavr_plan as plan
-from lavr import LASampler, parse, summary
+from rr import RRSampler as LASampler, parse, summary
 from metrics_eval import to_u8
 from rollback_diag import Classifier, TFGDiffusion, use_tf32
 from schedule_diag import das_beta
@@ -47,7 +48,10 @@ class Queue:
     def refresh(self):
         us = plan.units(self.root)
         if self.only == 'smoke':
-            us = [u for u in us if u['stage'] == 1 and u['seed'] == 0 and u['cls'] == 3 and u['K'] == 16]
+            if hasattr(plan, 'smoke'):
+                us = plan.smoke(us)
+            else:
+                us = [u for u in us if u['stage'] == 1 and u['seed'] == 0 and u['cls'] == 3 and u['K'] == 16]
         self.units = us
 
     def done(self, u):
