@@ -170,7 +170,7 @@ class LASampler(Sampler):
             s = (act[:, None] * K + ar).flatten()
             eps = torch.randn((s.numel(), self.d), generator=self.gen, device=dev)
             self.x[s] = self.mu[s] + diff.sigma(i) * eps
-            self.mu[s], lr_new = self.m.eval(self.x[s], j)
+            self.mu[s], lr_new = self.main_eval(s, j)
             self.lw[s] += lr_new - self.lr[s]
             self.lr[s] = lr_new
             self.pos[act] = j
@@ -188,6 +188,10 @@ class LASampler(Sampler):
                     self.labels[n - j][sa] = self.label_new(sa, sa.numel())
         assert bool((self.pos == n - 1).all())
         return self.finish()
+
+    def main_eval(self, s, j):
+        """Main-chain pass of the slots s at state j: (mu, log psi_j)."""
+        return self.m.eval(self.x[s], j)
 
     def event(self, j, rows, ess_before):
         K, sp, dev = self.K, self.spec, self.dev

@@ -57,20 +57,27 @@ class Model:
         self.clf_calls = 0
 
     @torch.no_grad()
-    def eval(self, x, i, potential=True, bf16=False):
+    def eval(self, x, i, potential=True, bf16=False, keep_eps=False):
         """(mu [B, d], beta_i lambda log p(c | x0c) [B] float64 or None) at state i; x [B, d]. bf16: the U-Net pass
-        under bf16 autocast, mu and x0c returned in float32, the classifier in float32."""
+        under bf16 autocast, mu and x0c returned in float32, the classifier in float32. keep_eps: the U-Net output
+        eps [B, d] of the call is left in self.eps_last."""
         if x.shape[0] == 0:
+            if keep_eps:
+                self.eps_last = x.clone()
             return x.clone(), (torch.zeros(0, dtype=torch.float64, device=x.device) if potential else None)
-        mus, lrs = [], []
+        mus, lrs, epss = [], [], []
         for c in range(0, x.shape[0], self.batch):
             with torch.autocast('cuda', dtype=torch.bfloat16, enabled=bf16):
-                mu, _, x0c = self.diff.mean(x[c:c + self.batch].view(-1, *self.shape), i)
+                mu, eps, x0c = self.diff.mean(x[c:c + self.batch].view(-1, *self.shape), i)
             mu, x0c = mu.float(), x0c.float()
             mus.append(mu.flatten(1))
+            if keep_eps:
+                epss.append(eps.float().flatten(1))
             if potential:
                 lrs.append(self.clf.logp(x0c)[:, self.target].double())
         self.nfe += x.shape[0]
+        if keep_eps:
+            self.eps_last = torch.cat(epss)
         if not potential:
             return torch.cat(mus), None
         self.clf_calls += x.shape[0]
