@@ -13,9 +13,10 @@ abar[j_s]). Per node, every estimator is repeated R times with independent noise
           through the U-Net at j_s, the clip and the classifier; then n fresh U ~ q_phi:
             vi_is    log((1/n) sum psi_s(U) B(U) / q_phi(U))          (density ratio in float64 log space)
             vi_elbo  (1/n) sum log psi_s(U) - KL(q_phi || B)
-          noise from key + 1200 + 100 J + 10 r + t. Budget per node J (1 + c_vjp) + n forward-call equivalents, c_vjp the
-          measured cost of one forward + VJP through the U-Net and the classifier relative to one forward pass.
-          (J, n): J0 = the largest J with J (1 + c_vjp) <= BUDGET / 2, and J in (2, 4, 8); n = BUDGET - round(J (1 + c_vjp)),
+          noise from key + 1200 + 100 J + 10 r + t. Budget per node J (1 + c_vjp) + n <= BUDGET forward-call
+          equivalents, 1 + c_vjp the measured time of one forward + VJP through the U-Net and the classifier over one
+          forward pass (measured in the first class's job, passed to the second with --cvjp so both share the plans).
+          (J, n): J0 = the largest J with J (1 + c_vjp) <= BUDGET / 2, and J in (2, 4, 8); n = BUDGET - ceil(J (1 + c_vjp)),
           configurations with n < 1 are skipped (recorded in the json).
 Output: mgps_offline_c<c>.npz with seeds, ts, Js, ns, self and parent [P, T, R, S, N_SELF] (log psi_s), vi_is, vi_elbo,
 vi_kl [P, T, len(Js), R, S]; mgps_offline_c<c>.json with c_vjp, the (J, n) list, the replay checks and timings.
@@ -114,6 +115,7 @@ def main():
     ap.add_argument('--odenoise', required=True)
     ap.add_argument('--half', required=True, help='oan_offline.py run (estimator 1 must reproduce its half readings)')
     ap.add_argument('--reps', type=int, default=4)
+    ap.add_argument('--cvjp', type=float, default=None, help='c_vjp to use instead of the value measured here')
     ap.add_argument('--batch', type=int, default=2048)
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
@@ -135,12 +137,13 @@ def main():
     xm, _, _, zm = keep0[n - 17]
     a_t, a_s = diff.abar[n - 17], diff.abar[n - 8]
     cz, cx, v0 = bridge_coef(a_t, a_s)
-    c_vjp, tm = measure_cvjp(diff, clf, c, cz * zm + cx * xm, n - 8)
-    info.update({'c_vjp': c_vjp, 'timing_s': tm})
+    c_meas, tm = measure_cvjp(diff, clf, c, cz * zm + cx * xm, n - 8)
+    c_vjp = c_meas if args.cvjp is None else args.cvjp
+    info.update({'c_vjp': c_vjp, 'c_vjp_measured_here': c_meas, 'timing_s': tm})
     J0 = max(1, int((BUDGET / 2) // (1 + c_vjp)))
     plans, skipped = [], []
     for J in sorted({J0, *J_GRID}):
-        nJ = BUDGET - round(J * (1 + c_vjp))
+        nJ = BUDGET - math.ceil(J * (1 + c_vjp))
         (plans if nJ >= 1 else skipped).append((J, nJ))
     info.update({'J0': J0, 'plans': plans, 'skipped': skipped})
     print(json.dumps({'class': c, 'c_vjp': c_vjp, 'plans': plans, 'skipped': skipped}), flush=True)

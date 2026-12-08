@@ -46,6 +46,8 @@ def main():
     ts = [int(t) for t in md[1]['ts']]
     Js, ns = [int(x) for x in md[1]['Js']], [int(x) for x in md[1]['ns']]
     J0 = info[1]['J0']
+    assert all([int(x) for x in md[c]['Js']] == Js and [int(x) for x in md[c]['ns']] == ns and info[c]['J0'] == J0
+               for c in CLASSES), 'the classes must share the (J, n) plans'
     npop = len(md[1]['seeds'])
     S = md[1]['self'].shape[3]
     est = ['self', 'parent'] + [f'vi_is_J{J}' for J in Js] + [f'vi_elbo_J{J}' for J in Js] + ['ch23']
