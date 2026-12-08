@@ -2,7 +2,8 @@
 
 Chain, potential, ESS trigger and output as wave1.Sampler. The runs of a set keep their own position: a run that has
 an event at state j jumps to j' = min(j + L, n - 1) and is not propagated by the main loop until the loop reaches j';
-its ESS is not checked at states <= j' (the L steps of the event). At an event, log a_i = log W_i - log psi_j(x_i).
+its ESS is not checked at states <= j' (the L steps of the event). The main loop draws the step noise of all P slots at
+every step and uses the rows of the active runs (all runs are active at every step unless some run jumps). At an event, log a_i = log W_i - log psi_j(x_i).
 
 Event kinds (spec['kind']):
   base     systematic resampling by W (wave-1 baseline; with K_run = m K particles the particle-count curve).
@@ -164,12 +165,14 @@ class LASampler(Sampler):
         ar = torch.arange(K, device=dev)
         for i in range(n - 1):
             j = i + 1
+            # the step noise of every slot is drawn whether or not its run is active, so a slot's main-chain noise at
+            # step i does not depend on the other runs' jumps
+            eps = torch.randn((P, self.d), generator=self.gen, device=dev)
             act = (self.pos == i).nonzero().squeeze(1)
             if act.numel() == 0:
                 continue
             s = (act[:, None] * K + ar).flatten()
-            eps = torch.randn((s.numel(), self.d), generator=self.gen, device=dev)
-            self.x[s] = self.mu[s] + diff.sigma(i) * eps
+            self.x[s] = self.mu[s] + diff.sigma(i) * eps[s]
             self.mu[s], lr_new = self.main_eval(s, j)
             self.lw[s] += lr_new - self.lr[s]
             self.lr[s] = lr_new

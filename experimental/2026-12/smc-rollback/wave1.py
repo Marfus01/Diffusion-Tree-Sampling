@@ -57,10 +57,10 @@ class Model:
         self.clf_calls = 0
 
     @torch.no_grad()
-    def eval(self, x, i, potential=True, bf16=False, keep_eps=False):
+    def eval(self, x, i, potential=True, bf16=False, keep_eps=False, temper=True):
         """(mu [B, d], beta_i lambda log p(c | x0c) [B] float64 or None) at state i; x [B, d]. bf16: the U-Net pass
         under bf16 autocast, mu and x0c returned in float32, the classifier in float32. keep_eps: the U-Net output
-        eps [B, d] of the call is left in self.eps_last."""
+        eps [B, d] of the call is left in self.eps_last. temper=False: the untempered lambda log p(c | x0c)."""
         if x.shape[0] == 0:
             if keep_eps:
                 self.eps_last = x.clone()
@@ -81,7 +81,7 @@ class Model:
         if not potential:
             return torch.cat(mus), None
         self.clf_calls += x.shape[0]
-        return torch.cat(mus), self.beta[i] * self.lam * torch.cat(lrs)
+        return torch.cat(mus), (self.beta[i] * self.lam if temper else self.lam) * torch.cat(lrs)
 
 
 def block(model, mu_l, l, j, noise, bf16=False):
@@ -101,11 +101,15 @@ def block(model, mu_l, l, j, noise, bf16=False):
 
 
 def systematic_rows(log_w, m, gen):
-    """Systematic resampling of every row of log_w [r, k] to m indices in [0, k); one uniform per row (CPU gen)."""
+    """Systematic resampling of every row of log_w [r, k] to m indices in [0, k); one uniform per row, from the CPU
+    generator gen, or gen(r) -> [r, 1] float64 CPU uniforms (one stream per row)."""
     w = torch.softmax(log_w, 1)
     cdf = torch.cumsum(w, 1)
     cdf = cdf / cdf[:, -1:]
-    u0 = torch.rand((w.shape[0], 1), generator=gen, dtype=torch.float64).to(w.device)
+    if callable(gen):
+        u0 = gen(w.shape[0]).to(w.device)
+    else:
+        u0 = torch.rand((w.shape[0], 1), generator=gen, dtype=torch.float64).to(w.device)
     u = (torch.arange(m, dtype=torch.float64, device=w.device) + u0) / m
     return torch.searchsorted(cdf, u.contiguous()).clamp(max=w.shape[1] - 1)
 

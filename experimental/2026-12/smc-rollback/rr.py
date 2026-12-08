@@ -92,6 +92,11 @@ class RRSampler(LASampler):
     def slots(self, rows):
         return (rows[:, None] * self.K + torch.arange(self.K, device=self.dev)).flatten()
 
+    def pilot_noise_of(self, owner):
+        """noise(i, s) of the rescue pilots and regenerated blocks whose rows belong to the runs owner [B] (sorted);
+        here all runs share pgen."""
+        return lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=self.dev)
+
     def run(self):
         if self.spec['kind'] != 'reuse':
             return super().run()
@@ -319,8 +324,7 @@ class RRSampler(LASampler):
             par = pidx.repeat_interleave(n_p)
             segid = torch.arange(pidx.numel(), device=dev).repeat_interleave(n_p)
             _, _, lrz = block(self.m, self.mu[sel][par], torch.full((par.numel(),), j, device=dev, dtype=torch.long),
-                              jp, lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen, device=dev),
-                              bf16=self.pilot_bf16)
+                              jp, self.pilot_noise_of(rows[par // K]), bf16=self.pilot_bf16)
             log_h[pidx] = seg_lse(lrz, segid, pidx.numel()) - math.log(n_p)
         nfe_pil = self.m.nfe - nfe0
         log_b = la + log_h.view(r, K)
@@ -336,8 +340,7 @@ class RRSampler(LASampler):
         inside = [u for u in LABEL_T if j < n_st - u <= jp]
         old_lab = {u: lab[idx].clone() for u, lab in self.labels.items()}
         new_x, new_mu, new_lr = block(self.m, self.mu[sel][pl], torch.full((r * K,), j, device=dev, dtype=torch.long),
-                                      jp, lambda i, s: torch.randn((s.numel(), self.d), generator=self.pgen,
-                                                                   device=dev))
+                                      jp, self.pilot_noise_of(rows.repeat_interleave(K)))
         new_lw = la.flatten()[pl] + new_lr - log_b.flatten()[pl]
         for u in self.labels:
             if u in at_j or u in inside:

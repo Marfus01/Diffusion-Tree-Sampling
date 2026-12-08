@@ -1,0 +1,113 @@
+"""Forward noise against the bridge at the settings of oan.py (ODE 终点加噪全节点打分的修正与 bridge 变体, part A), on the
+states of odenoise.py (populations 0-3 of the time-profile run, replayed).
+
+Per (class c, seed, t) the S states X[j] (j = n - t) of odenoise.py with cached eps and x0c; s' = oan.settings(t)[1],
+j_s = n - s', n = 16 noises e_f, the very tensor odenoise.py drew at this (seed, c, t) (generator key + 600 + t), so
+both estimators and the stored readings share them. For m in (1, 8): z_1 = x0c, z_8 the clipped deterministic DDIM over
+cheap_lookahead.grid(j, n, 8) (as odenoise.py);
+  fwd     x^(f) = sqrt(abar_s) z + sqrt(1 - abar_s) e_f; must equal odenoise.py's stored readings (float32) exactly
+  bridge  x^(f) = c_z z + c_x X[j] + sqrt(v) e_f with the coefficients of oan.py (q(x_s' | x_t, x_0 = z))
+  half    the bridge with z = z_1, s' = floor(t / 2) and N_HALF noises from generator key + 700 + t
+readings log p(c | x0c(x^(f), j_s)), untempered.
+Output: oan_offline_c<c>.npz with seeds, ts, ss, ms, fwd and bridge [P, T, M, S, F], half [P, T, S, N_HALF];
+oan_offline_c<c>.json with the replay checks.
+Usage: python oan_offline.py <L2 model args> --target c --odenoise <odenoise run> --out <dir>
+"""
+import argparse
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import torch
+
+import landscape
+from cheap_lookahead import ddim_path, grid
+from image_models import Classifier, TFGDiffusion, use_tf32
+from oan import settings
+
+MS = (1, 8)
+N_HALF = 23
+
+
+def bridge_coef(a_t, a_s):
+    """(c_z, c_x, v) of q(x_s' | x_t, x_0 = z), abar_t < abar_s."""
+    return (math.sqrt(a_s) * (1 - a_t / a_s) / (1 - a_t), math.sqrt(a_t / a_s) * (1 - a_s) / (1 - a_t),
+            (1 - a_s) * (1 - a_t / a_s) / (1 - a_t))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--model', default='cifar10')
+    ap.add_argument('--ckpt', required=True)
+    ap.add_argument('--tfg', required=True)
+    ap.add_argument('--steps', type=int, required=True)
+    ap.add_argument('--clf-kind', required=True)
+    ap.add_argument('--clf-path', default=None)
+    ap.add_argument('--preprocess', default='unit')
+    ap.add_argument('--target', type=int, required=True)
+    ap.add_argument('--odenoise', required=True)
+    ap.add_argument('--batch', type=int, default=2048)
+    ap.add_argument('--out', required=True)
+    args = ap.parse_args()
+    use_tf32()
+    dev = 'cuda'
+    diff = TFGDiffusion(args.model, args.ckpt, args.tfg, args.steps, dev)
+    clf = Classifier(args.model, args.clf_kind, args.clf_path, args.tfg, args.preprocess, dev)
+    base = landscape.Base(diff, clf, args.target, args.batch)
+    c, n = args.target, diff.n_steps
+    od = np.load(Path(args.odenoise) / f'odenoise_c{c}.npz')
+    oinfo = json.loads((Path(args.odenoise) / f'odenoise_c{c}.json').read_text())
+    S, F = int(oinfo['args']['n_states']), int(oinfo['args']['noises'])
+    seeds, ts = [int(s) for s in od['seeds']], [int(t) for t in od['ts']]
+    o_ms, o_ss = [int(m) for m in od['ms']], [int(s) for s in od['ss_all']]
+    js = [n - t for t in ts]
+    ss = [settings(t)[1] for t in ts]
+    rec = {k: np.full((len(seeds), len(ts), len(MS), S, F), np.nan, dtype=np.float32) for k in ('fwd', 'bridge')}
+    rec['half'] = np.full((len(seeds), len(ts), S, N_HALF), np.nan, dtype=np.float32)
+    info = {'ts': ts, 'ss': ss, 'ms': list(MS), 'replay_fwd_maxdiff': {}, 'replay_tweedie_maxdiff': {}, 'coef': {}}
+    for pi, seed in enumerate(seeds):
+        key = seed * 100_003 + 1_000 * c
+        keep = landscape.trajectories(base, S, js, landscape.generators(seed, c, dev)['traj'])
+        for ti, (t, j, s) in enumerate(zip(ts, js, ss)):
+            xj, _, eps, x0c = keep[j]
+            info['replay_tweedie_maxdiff'][f's{seed}_t{t}'] = float(
+                np.abs(base.logp(x0c).cpu().numpy() - od['tweedie'][pi, ti]).max())
+            g = torch.Generator(dev).manual_seed(key + 600 + t)
+            noise = torch.randn((S * F, diff.d), generator=g, device=dev)
+            js_ = n - s
+            a_s, a_t = diff.abar[js_], diff.abar[j]
+            c_z, c_x, v = bridge_coef(a_t, a_s)
+            info['coef'][f't{t}'] = {'s': s, 'abar_t': a_t, 'abar_s': a_s, 'c_z': c_z, 'c_x': c_x, 'v': v,
+                                     'fwd_c_z': math.sqrt(a_s), 'fwd_v': 1 - a_s}
+            xr = xj.repeat_interleave(F, 0)
+            for mi, m in enumerate(MS):
+                z = x0c if m == 1 else ddim_path(base, xj, eps, grid(j, n, m), 0.0, None)
+                zr = z.repeat_interleave(F, 0)
+                xs = math.sqrt(a_s) * zr + math.sqrt(1 - a_s) * noise
+                _, _, x0s = base.mean(xs, js_)
+                rec['fwd'][pi, ti, mi] = base.logp(x0s).view(S, F).cpu().numpy()
+                stored = od['ons'][pi, ti, o_ms.index(m), o_ss.index(s)]
+                info['replay_fwd_maxdiff'][f's{seed}_t{t}_m{m}'] = float(np.abs(rec['fwd'][pi, ti, mi] - stored).max())
+                xb = c_z * zr + c_x * xr + math.sqrt(v) * noise
+                _, _, x0b = base.mean(xb, js_)
+                rec['bridge'][pi, ti, mi] = base.logp(x0b).view(S, F).cpu().numpy()
+            jh = n - t // 2
+            hz, hx, hv = bridge_coef(a_t, diff.abar[jh])
+            gh = torch.Generator(dev).manual_seed(key + 700 + t)
+            nh = torch.randn((S * N_HALF, diff.d), generator=gh, device=dev)
+            xh = hz * x0c.repeat_interleave(N_HALF, 0) + hx * xj.repeat_interleave(N_HALF, 0) + math.sqrt(hv) * nh
+            _, _, x0h = base.mean(xh, jh)
+            rec['half'][pi, ti] = base.logp(x0h).view(S, N_HALF).cpu().numpy()
+            print(json.dumps({'class': c, 'seed': seed, 't': t, 's': s,
+                              'replay': [info['replay_fwd_maxdiff'][f's{seed}_t{t}_m{m}'] for m in MS]}), flush=True)
+    info['passes'] = base.passes
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(out / f'oan_offline_c{c}.npz', **rec, seeds=np.array(seeds), ts=np.array(ts),
+                        ss=np.array(ss), ms=np.array(MS))
+    (out / f'oan_offline_c{c}.json').write_text(json.dumps(info, indent=1))
+
+
+if __name__ == '__main__':
+    main()
