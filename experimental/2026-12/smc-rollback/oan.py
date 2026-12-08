@@ -26,6 +26,11 @@ resampling by W. Every node of the run is scored:
           with abar_t = abar[j] < abar_s = abar[j_s] (TFGDiffusion.abar, the cumulative alpha of the grid state).
           At s' = t - 1 with z = x0c(x_i) the bridge is the base step N(mu(x_i), sigma_j^2 I) itself (oan_check.py).
           Readings lambda log p(c | x0c(x^(f), j_s)) (n passes).
+  mj      ('all-mj<M>n<N>') N independent trajectories from x_i to s' = floor(t / 2) in M jumps over the grid states
+          i_k = j + round(k (j_s - j) / M), k = 0..M; a jump u -> v draws x_v from the bridge with z = clip(x0_hat(x_u))
+          (the DDIM eta = 1 skip step; the first jump uses the main chain's eps(x_i), every later state one pass);
+          readings lambda log p(c | x0c(x_s', j_s)) of the N endpoints (M N passes). M = 1 is the bridge with
+          z = x0c(x_i), s' = floor(t / 2).
   ch      N one-step base children y = mu(x_i) + sigma_j e from the cached mu(x_i); readings lambda log p(c | x0c(y, j + 1))
           (N passes).
   temper  't' (F1): log H_i = beta_t log((1/n) sum_f exp(reading_f)), the untempered mean raised to the power of the
@@ -36,7 +41,8 @@ resampling by W. Every node of the run is scored:
           log b_i; the main loop continues from it with its own noise and the ESS check resumes at j + 1.
 Verification variants (oan_check.py only), config '<cfg>@noscore' (the score range is empty: must equal base) and
 '<cfg>@perturb0' (run 0's score stream reseeded: the other runs must be unchanged).
-NFE counts every U-Net pass; the score passes of an event are 'nfe_score' (m - 1 + n per node for ode, N for ch).
+NFE counts every U-Net pass; the score passes of an event are 'nfe_score' (m - 1 + n per node for ode, N for ch, M N
+for mj).
 """
 import math
 
@@ -67,6 +73,10 @@ def parse(cfg):
     if name.startswith('ch'):
         spec.update({'est': 'ch', 'N': int(name[2:])})
         return spec
+    if name.startswith('mj'):
+        M, N = name[2:].split('n')
+        spec.update({'est': 'mj', 'M': int(M), 'N': int(N)})
+        return spec
     parts = name.split('-')
     nf = [p for p in parts[1:] if p.startswith('n')]
     if parts[0] not in ('fwd', 'bridge') or not set(parts[1:]) - set(nf) <= {'m1', 'oldtemp', 'half'} or len(nf) > 1:
@@ -74,6 +84,12 @@ def parse(cfg):
     spec.update({'est': 'ode', 'noise': parts[0], 'm1': 'm1' in parts, 'half': 'half' in parts,
                  'n': int(nf[0][1:]) if nf else 16, 'temper': 'sprime' if 'oldtemp' in parts else 't'})
     return spec
+
+
+def bridge_coef(a_t, a_s):
+    """(c_z, c_x, v) of q(x_s' | x_t, x_0 = z) = N(c_z z + c_x x_t, v I), abar_t < abar_s."""
+    return (math.sqrt(a_s) * (1 - a_t / a_s) / (1 - a_t), math.sqrt(a_t / a_s) * (1 - a_s) / (1 - a_t),
+            (1 - a_s) * (1 - a_t / a_s) / (1 - a_t))
 
 
 def stream_seed(seed_key, q, purpose):
@@ -85,7 +101,7 @@ class OASampler(ORSampler):
 
     def __init__(self, model, spec, R, K, seed_key, k_draw, pilot_bf16=False):
         super().__init__(model, spec, R, K, seed_key, k_draw, pilot_bf16=pilot_bf16)
-        self.keep_eps = spec['kind'] == 'allscore' and spec['est'] == 'ode'
+        self.keep_eps = spec['kind'] == 'allscore' and spec['est'] in ('ode', 'mj')
         self.sel_gens = [torch.Generator().manual_seed(stream_seed(seed_key, q, 0)) for q in range(R)]
         self.pil_gens = [torch.Generator(self.dev).manual_seed(stream_seed(seed_key, q, 1)) for q in range(R)]
         self.sco_gens = [torch.Generator(self.dev).manual_seed(stream_seed(seed_key, q, 2)) for q in range(R)]
@@ -156,6 +172,8 @@ class OASampler(ORSampler):
             _, lr = self.m.eval(y, j + 1, temper=False)
             return lr.view(-1, N)
         t = n - j
+        if sp['est'] == 'mj':
+            return self.multi_jump(g, owner, j)
         m, s_t, F = settings(t, sp['half'], sp['n'])
         js = n - s_t
         x, eps = self.x[g], self.eps[g]
@@ -166,17 +184,27 @@ class OASampler(ORSampler):
         e = self.per_run_randn(self.sco_gens, owner.repeat_interleave(F))
         a_s, a_t = diff.abar[js], diff.abar[j]
         assert a_t < a_s
-        if sp['noise'] == 'fwd':
-            c_z, c_x, v = math.sqrt(a_s), 0.0, 1 - a_s
-        else:
-            c_z = math.sqrt(a_s) * (1 - a_t / a_s) / (1 - a_t)
-            c_x = math.sqrt(a_t / a_s) * (1 - a_s) / (1 - a_t)
-            v = (1 - a_s) * (1 - a_t / a_s) / (1 - a_t)
+        c_z, c_x, v = (math.sqrt(a_s), 0.0, 1 - a_s) if sp['noise'] == 'fwd' else bridge_coef(a_t, a_s)
         xs = c_z * z.repeat_interleave(F, 0) + math.sqrt(v) * e
         if c_x:
             xs = xs + c_x * x.repeat_interleave(F, 0)
         _, lr = self.m.eval(xs, js, temper=sp['temper'] == 'sprime')
         return lr.view(-1, F)
+
+    def multi_jump(self, g, owner, j):
+        sp, n, diff = self.spec, self.n, self.diff
+        M, N = sp['M'], sp['N']
+        js = n - (n - j) // 2
+        pts = [j + round(k * (js - j) / M) for k in range(M + 1)]
+        x, eps = self.x[g].repeat_interleave(N, 0), self.eps[g].repeat_interleave(N, 0)
+        own = owner.repeat_interleave(N)
+        for u, v in zip(pts[:-1], pts[1:]):
+            c_z, c_x, var = bridge_coef(diff.abar[u], diff.abar[v])
+            x = c_z * diff.x0_hat(x, eps, u).clamp(-1, 1) + c_x * x + math.sqrt(var) * self.per_run_randn(self.sco_gens, own)
+            if v != js:
+                _, eps, _ = _Passes(self.m).mean(x, v)
+        _, lr = self.m.eval(x, js, temper=False)
+        return lr.view(-1, N)
 
     def allscore_event(self, j, rows, ess_before):
         K, sp, dev = self.K, self.spec, self.dev

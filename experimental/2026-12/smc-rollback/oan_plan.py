@@ -9,9 +9,10 @@ from lavr_plan import GROUPS, N_STEPS, seed_key, select_stage2, select_stage3, u
 
 STAGED = False
 K = 64
+MJ_CFG = 'all-mj3n8'  # (M, N) of the multi-jump bridge: the highest mean NRM of oan_offline_summary.py
 CLASSES = (1, 3)
 METHODS = ('base', 'kp2', 'resc0.5', 'all-fwd', 'all-bridge', 'all-ch23', 'all-fwd-m1', 'all-bridge-m1',
-           'all-bridge-m1-half-n23', 'all-fwd-oldtemp')
+           'all-bridge-m1-half-n23', MJ_CFG, 'all-fwd-oldtemp')
 SEEDS = range(6)
 
 

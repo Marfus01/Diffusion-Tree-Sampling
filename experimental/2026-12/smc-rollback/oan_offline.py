@@ -8,8 +8,12 @@ cheap_lookahead.grid(j, n, 8) (as odenoise.py);
   fwd     x^(f) = sqrt(abar_s) z + sqrt(1 - abar_s) e_f; must equal odenoise.py's stored readings (float32) exactly
   bridge  x^(f) = c_z z + c_x X[j] + sqrt(v) e_f with the coefficients of oan.py (q(x_s' | x_t, x_0 = z))
   half    the bridge with z = z_1, s' = floor(t / 2) and N_HALF noises from generator key + 700 + t
+  mj      for (M, N) in MJ: N trajectories of M bridge jumps to s' = floor(t / 2) ('mid') or to the last grid state
+          ('end', reading log p(c | x0c(x_{n-1})) = log R(x_0)), noise from generator key + 800 + 10 M + t (mid) and
+          key + 900 + 10 M + t (end)
 readings log p(c | x0c(x^(f), j_s)), untempered.
-Output: oan_offline_c<c>.npz with seeds, ts, ss, ms, fwd and bridge [P, T, M, S, F], half [P, T, S, N_HALF];
+Output: oan_offline_c<c>.npz with seeds, ts, ss, ms, fwd and bridge [P, T, M, S, F], half [P, T, S, N_HALF],
+mj<M>_mid and mj<M>_end [P, T, S, N];
 oan_offline_c<c>.json with the replay checks.
 Usage: python oan_offline.py <L2 model args> --target c --odenoise <odenoise run> --out <dir>
 """
@@ -24,16 +28,27 @@ import torch
 import landscape
 from cheap_lookahead import ddim_path, grid
 from image_models import Classifier, TFGDiffusion, use_tf32
-from oan import settings
+from oan import bridge_coef, settings
 
 MS = (1, 8)
 N_HALF = 23
+MJ = ((2, 12), (3, 8), (4, 6))
 
 
-def bridge_coef(a_t, a_s):
-    """(c_z, c_x, v) of q(x_s' | x_t, x_0 = z), abar_t < abar_s."""
-    return (math.sqrt(a_s) * (1 - a_t / a_s) / (1 - a_t), math.sqrt(a_t / a_s) * (1 - a_s) / (1 - a_t),
-            (1 - a_s) * (1 - a_t / a_s) / (1 - a_t))
+def multi_jump(base, xj, eps, j, js, M, N, gen):
+    """[S, N] log p(c | x0c) at the end of N trajectories per state from X[j] in M bridge jumps (oan.OASampler.multi_jump)
+    over i_k = j + round(k (js - j) / M); the reading is at x_js (js = n - 1: log R(x_0) of the trajectory)."""
+    diff = base.diff
+    pts = [j + round(k * (js - j) / M) for k in range(M + 1)]
+    x, e = xj.repeat_interleave(N, 0), eps.repeat_interleave(N, 0)
+    for u, v in zip(pts[:-1], pts[1:]):
+        c_z, c_x, var = bridge_coef(diff.abar[u], diff.abar[v])
+        x = c_z * diff.x0_hat(x, e, u).clamp(-1, 1) + c_x * x + math.sqrt(var) * torch.randn(
+            x.shape, generator=gen, device=x.device)
+        if v != js:
+            _, e, _ = base.mean(x, v)
+    _, _, x0 = base.mean(x, js)
+    return base.logp(x0).view(-1, N)
 
 
 def main():
@@ -65,6 +80,9 @@ def main():
     ss = [settings(t)[1] for t in ts]
     rec = {k: np.full((len(seeds), len(ts), len(MS), S, F), np.nan, dtype=np.float32) for k in ('fwd', 'bridge')}
     rec['half'] = np.full((len(seeds), len(ts), S, N_HALF), np.nan, dtype=np.float32)
+    for M, N in MJ:
+        for w in ('mid', 'end'):
+            rec[f'mj{M}_{w}'] = np.full((len(seeds), len(ts), S, N), np.nan, dtype=np.float32)
     info = {'ts': ts, 'ss': ss, 'ms': list(MS), 'replay_fwd_maxdiff': {}, 'replay_tweedie_maxdiff': {}, 'coef': {}}
     for pi, seed in enumerate(seeds):
         key = seed * 100_003 + 1_000 * c
@@ -99,6 +117,10 @@ def main():
             xh = hz * x0c.repeat_interleave(N_HALF, 0) + hx * xj.repeat_interleave(N_HALF, 0) + math.sqrt(hv) * nh
             _, _, x0h = base.mean(xh, jh)
             rec['half'][pi, ti] = base.logp(x0h).view(S, N_HALF).cpu().numpy()
+            for M, N in MJ:
+                for w, js_end, off in (('mid', jh, 800), ('end', n - 1, 900)):
+                    gm = torch.Generator(dev).manual_seed(key + off + 10 * M + t)
+                    rec[f'mj{M}_{w}'][pi, ti] = multi_jump(base, xj, eps, j, js_end, M, N, gm).cpu().numpy()
             print(json.dumps({'class': c, 'seed': seed, 't': t, 's': s,
                               'replay': [info['replay_fwd_maxdiff'][f's{seed}_t{t}_m{m}'] for m in MS]}), flush=True)
     info['passes'] = base.passes
