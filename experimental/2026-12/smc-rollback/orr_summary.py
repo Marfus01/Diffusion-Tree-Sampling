@@ -99,8 +99,8 @@ def main():
     lines += ['## 主表：对 FK + DAS 的配对比值与判定', '',
               '配对比值为两类 × seed 的几何平均，括号内为更好的对数 / 对数与配对 $t$。判定列为 KID 两类 | CMMD 两类（类 1/类 3）。'
               '最后两列为与成本匹配的另一估值的配对比值（1 对 6、4 对 7）。', '',
-              '| 配置 | NFE 倍数（类 1 / 类 3） | KID 比值 | CMMD 比值 | 对 FK + DAS | 判定 | 对同 NFE 加粒子 | 判定 | '
-              '配对：KID | 配对：CMMD |', '|---|---|---|---|---|---|---|---|---|---|']
+              '| 配置 | NFE 倍数（类 1 / 类 3） | KID 比值 | CMMD 比值 | 对 FK + DAS：KID | CMMD | 判定 | '
+              '对同 NFE 加粒子：KID | CMMD | 判定 | 配对：KID | 配对：CMMD |', '|---|---|---|---|---|---|---|---|---|---|---|---|']
     mate = {'ode-k_m8o8n16': 'ch-k_N23', 'ode-a_m8o8n16': 'ch-a_N23'}
     for cfg in METHODS + ('kp2',):
         if not any(cell.get((c, cfg)) for c in CLASSES):
@@ -113,7 +113,7 @@ def main():
             mk = f'{SHORT[cfg]} / {SHORT[mate[cfg]]}：' + fmt_p(paired(cell, cfg, mate[cfg], 'kid_pi'), True)
             mc = fmt_p(paired(cell, cfg, mate[cfg], 'cmmd_pi'), True)
         lines.append(f'| {LABEL[cfg]} | {nf} | {fmt_p(pk, True)} | {fmt_p(pc, True)} | {sides_str(sb)} | {verdict(sb)} | '
-                     + (f'{sides_str(sc)} | {verdict(sc)} |' if sc else '— | — |') + f' {mk} | {mc} |')
+                     + (f'{sides_str(sc)} | {verdict(sc)} |' if sc else '— | — | — |') + f' {mk} | {mc} |')
     lines += ['', '## 分类的配对比值（对 FK + DAS）', '', '| 配置 | 类 | KID 比值 | CMMD 比值 |', '|---|---|---|---|']
     for cfg in METHODS:
         for c in CLASSES:
@@ -192,7 +192,7 @@ def main():
             lines.append(f'| {c} | {SHORT.get(cfg, cfg)} | ' + ' | '.join(cells) + ' |')
     (out / 'segments.json').write_text(json.dumps(seg_rows, ensure_ascii=False, indent=0))
 
-    lines += ['', '## score 事件的诊断（每次运行的事件加权均值，再对 seed 平均）', '',
+    lines += ['', '## score 事件的诊断（全部 seed 的事件合并，按运行事件数加权）', '',
               '| 类 | 配置 | 被删比例 | 打分节点比例 | 选中打分节点的槽位 | 选中 $KW<1$ 节点的槽位 | 被截断 | $\\log\\widehat H-\\log\\psi$ | '
               'Spearman($\\widehat H$, $\\psi$) | TV(选择) | 父节点数 | 选择后 ESS/$K$ |', '|---|---|---|---|---|---|---|---|---|---|---|---|']
     for c in CLASSES:
