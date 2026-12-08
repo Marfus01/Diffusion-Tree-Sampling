@@ -21,20 +21,24 @@ import matplotlib.pyplot as plt  # noqa: E402
 from rr_summary import CLASSES, KEYS, cstats, curve_at, fmt_p, load, nfe, paired, sides_str, sides_vs, stats, verdict  # noqa: E402,E501
 
 NUM = {'base': '1', 'kp2': '2', 'resc0.5': '3', 'all-fwd': '4', 'all-bridge': '5', 'all-ch23': '6',
-       'all-fwd-oldtemp': '7', 'all-fwd-m1': '8', 'all-bridge-m1': '9', 'all-bridge-m1-half-n23': '10'}
+       'all-fwd-oldtemp': '7', 'all-fwd-m1': '8', 'all-bridge-m1': '9', 'all-bridge-m1-half-n23': '10',
+       'all-mj2n12': '11', 'all-pb1n11': '12'}
 LABEL = {'base': 'FK + DAS', 'kp2': '2 倍粒子', 'resc0.5': '救回 0.5 档', 'all-fwd': 'ODE 前向加噪 m=8',
          'all-bridge': 'ODE bridge m=8', 'all-ch23': '一步 children N=23', 'all-fwd-oldtemp': 'ODE 前向加噪 m=8，旧调温',
          'all-fwd-m1': '前向加噪 m=1', 'all-bridge-m1': 'bridge m=1', 'all-bridge-m1-half-n23': 'bridge m=1，s=t/2，n=23',
+         'all-mj2n12': '两跳 bridge 到 t/2，n=12', 'all-pb1n11': '1 步 pilot + bridge 到 t/2，n=11',
          'kp4': '4 倍粒子', 'kp8': '8 倍粒子', 'kp12': '12 倍粒子'}
 METHODS = ('kp2', 'resc0.5', 'all-fwd', 'all-bridge', 'all-ch23', 'all-fwd-oldtemp', 'all-fwd-m1', 'all-bridge-m1',
-           'all-bridge-m1-half-n23')
-SCORE = METHODS[3:]
-ODE = ('all-fwd', 'all-bridge', 'all-fwd-m1', 'all-bridge-m1', 'all-bridge-m1-half-n23')
+           'all-bridge-m1-half-n23', 'all-mj2n12', 'all-pb1n11')
+SCORE = METHODS[2:]
+ODE = ('all-fwd', 'all-bridge', 'all-fwd-m1', 'all-bridge-m1', 'all-bridge-m1-half-n23', 'all-mj2n12', 'all-pb1n11')
 CURVE = ('base', 'kp2', 'kp4', 'kp8', 'kp12')
 PAIRS = (('all-bridge', 'all-fwd'), ('all-fwd', 'all-ch23'), ('all-bridge', 'all-ch23'), ('all-fwd', 'all-fwd-oldtemp'),
          ('all-fwd-m1', 'all-fwd'), ('all-bridge-m1', 'all-bridge'), ('all-bridge-m1', 'all-fwd-m1'),
          ('all-fwd-m1', 'all-ch23'), ('all-bridge-m1', 'all-ch23'), ('all-bridge-m1-half-n23', 'all-ch23'),
-         ('all-bridge-m1-half-n23', 'all-bridge-m1'), ('resc0.5', 'kp2'))
+         ('all-bridge-m1-half-n23', 'all-bridge-m1'), ('all-mj2n12', 'all-bridge-m1-half-n23'), ('all-mj2n12', 'all-ch23'),
+         ('all-pb1n11', 'all-bridge-m1-half-n23'), ('all-pb1n11', 'all-mj2n12'), ('all-pb1n11', 'all-ch23'),
+         ('resc0.5', 'kp2'))
 SEGS = (('[21,29]', 21, 29), ('[13,20]', 13, 20), ('[7,12]', 7, 12), ('其他', None, None))
 
 
@@ -204,7 +208,7 @@ def main():
             lines.append(f"| {c} | {NUM[cfg]} | {gm('rho_h_psi')} | {gm('low_slots', 1)} | {gm('n_parents', 1)} |")
 
     fig, axs = plt.subplots(2, 2, figsize=(12, 8))
-    marks = dict(zip(METHODS[1:], ('*', 'o', 's', 'D', 'X', 'v', '^', 'P')))
+    marks = dict(zip(METHODS[1:], ('*', 'o', 's', 'D', 'X', 'v', '^', 'P', 'h', '<')))
     for col, key in enumerate(KEYS):
         for row, c in enumerate(CLASSES):
             ax = axs[row, col]
