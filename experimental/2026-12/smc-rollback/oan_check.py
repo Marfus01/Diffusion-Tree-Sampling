@@ -98,12 +98,12 @@ def main():
                                            if q and not all(e.values())},
                        'score_events': sum(e['runs'] for e in ref['events'] if e.get('score')),
                        'run0_x0_maxdiff': float((ref['x0'][:K] - per['x0'][:K]).abs().max())}
+    br = list(res['bridge_vs_step_maxabs'].values())
+    res['bridge_ok'] = all(math.isfinite(v) and v < BRIDGE_TOL for v in br)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / f'check_{a.cfg}.json').write_text(json.dumps(res, indent=1))
     print(json.dumps(res), flush=True)
-    br = list(res['bridge_vs_step_maxabs'].values())
-    res['bridge_ok'] = all(math.isfinite(v) and v < BRIDGE_TOL for v in br)
     ok = (res['noscore']['all_equal'] and res['perturb0']['others_equal'] and res['perturb0']['run0_differs']
           and res['bridge_ok'])
     sys.exit(0 if ok else 1)
