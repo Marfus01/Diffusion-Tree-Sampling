@@ -7,6 +7,8 @@ plug-in lw = beta_t log psi_t). Estimators of a state from untempered log readin
   ch23                          the first 23 one-step pilots of the time-profile run (k = 1, reading psi_{t-1})
   mj<M>, mj<M>e                 N trajectories of M bridge jumps to floor(t / 2), or to the last grid state (reading
                                 log R(x_0)), (M, N) in oan_offline.MJ (M N = 24 passes per node)
+  pb<k>                         N trajectories of k base steps, then one bridge jump to floor(t / 2), (k, N) in
+                                oan_offline.PB ((k + 1) N passes per node; oan_offline_pb_c<c>.npz)
 Ranking reading log mean_f exp(r_f) (Spearman with M per population, averaged over populations); rescue score (F1)
 lH = beta_t log mean_f exp(r_f): precision, MR, NRM at phi = 1 pooled over populations (budget_lib.rescue_sums,
 metrics) and the post-selection second moment m(H)/m* of full usage (geometric mean over populations).
@@ -23,19 +25,22 @@ from scipy.special import logsumexp
 
 from budget_lib import boot_mult, log_second_moment, metrics, rescue_sums
 from budget_summary import Pop, beta, load
-from oan_offline import MJ
+from oan_offline import MJ, PB
 from odenoise_summary import spearman_mult
 
 CLASSES = (1, 3)
 MJ_EST = tuple(f'mj{M}{w}' for M, _ in MJ for w in ('', 'e'))
-EST = ('fwd8', 'bridge8', 'fwd1', 'bridge1', 'half', 'ch23') + MJ_EST
+PB_EST = tuple(f'pb{k}' for k, _ in PB)
+EST = ('fwd8', 'bridge8', 'fwd1', 'bridge1', 'half', 'ch23') + MJ_EST + PB_EST
 NAME = {'fwd8': '前向加噪 m=8', 'bridge8': 'bridge m=8', 'fwd1': '前向加噪 m=1', 'bridge1': 'bridge m=1',
         'half': 'bridge m=1, s=t/2, n=23', 'ch23': '一步 children N=23'}
 NAME.update({f'mj{M}': f'多跳 bridge ({M},{N})→t/2' for M, N in MJ})
 NAME.update({f'mj{M}e': f'多跳 bridge ({M},{N})→终点' for M, N in MJ})
+NAME.update({f'pb{k}': f'pilot {k} 步 + bridge, n={N}' for k, N in PB})
 PAIRS = (('bridge8', 'fwd8'), ('bridge1', 'fwd1'), ('fwd1', 'fwd8'), ('bridge1', 'bridge8'), ('half', 'ch23'),
          ('half', 'bridge1')) + tuple(p for M, _ in MJ for p in ((f'mj{M}', 'half'), (f'mj{M}', 'ch23'),
-                                                                   (f'mj{M}', f'mj{M}e')))
+                                                                   (f'mj{M}', f'mj{M}e'))) + tuple(
+    p for k, _ in PB for p in ((f'pb{k}', 'half'), (f'pb{k}', 'mj2'), (f'pb{k}', 'ch23')))
 STATS = ('rho', 'prec', 'MR', 'NRM', 'lsm')
 
 
@@ -55,7 +60,9 @@ def main():
     bd = load(Path(a.budget))
     out = root / 'analysis'
     out.mkdir(exist_ok=True)
-    od = {c: np.load(root / f'oan_offline_c{c}.npz') for c in CLASSES}
+    od = {c: dict(np.load(root / f'oan_offline_c{c}.npz')) for c in CLASSES}
+    for c in CLASSES:
+        od[c].update(np.load(root / f'oan_offline_pb_c{c}.npz'))
     info = {c: json.loads((root / f'oan_offline_c{c}.json').read_text()) for c in CLASSES}
     ts, ms = [int(t) for t in od[1]['ts']], [int(m) for m in od[1]['ms']]
     npop = len(od[1]['seeds'])
@@ -86,6 +93,8 @@ def main():
                 for M, _ in MJ:
                     raw.setdefault(f'mj{M}', []).append(od[c][f'mj{M}_mid'][pi, ti].astype(np.float64))
                     raw.setdefault(f'mj{M}e', []).append(od[c][f'mj{M}_end'][pi, ti].astype(np.float64))
+                for k, _ in PB:
+                    raw.setdefault(f'pb{k}', []).append(od[c][f'pb{k}'][pi, ti].astype(np.float64))
             bt = beta(t, 'das')
             res = {}
             for e in EST:
@@ -104,6 +113,8 @@ def main():
             for e in EST:
                 p = tables[f'c{c}_t{t}']['point'][e]
                 sp = {'half': f'{t // 2}', 'ch23': f'{t - 1}'}.get(e, f'{s_t}')
+                if e.startswith('pb'):
+                    sp = f'{t // 2}'
                 if e.startswith('mj'):
                     sp = '0' if e.endswith('e') else f'{t // 2}'
                 lines.append(f"| {c} | {t} | {sp} | {NAME[e]} | {p['rho']:.2f} | {p['prec']:.2f} | {p['MR']:.2f} | "
@@ -129,8 +140,15 @@ def main():
         avg[f'mj{M}n{N}'] = float(np.mean(v))
         sel.append(f'| ({M},{N}) | {np.mean(v):.3f} | {np.mean(ve):.3f} |')
     best = max(avg, key=avg.get)
-    sel += ['', f'选中：{best}']
+    sel += ['', f'选中：{best}', '', '## pilot + bridge 的选择：NRM 在 12 格上的平均', '', '| $k$ | $n$ | 平均 NRM |', '|---|---|---|']
+    avg_pb = {}
+    for k, N in PB:
+        avg_pb[f'pb{k}n{N}'] = float(np.mean([tables[key]['point'][f'pb{k}']['NRM'] for key in tables]))
+        sel.append(f'| {k} | {N} | {avg_pb[f"pb{k}n{N}"]:.3f} |')
+    best_pb = max(avg_pb, key=avg_pb.get)
+    sel += ['', f'选中：{best_pb}']
     tables['mj_selection'] = {'avg_nrm_mid': avg, 'best': best}
+    tables['pb_selection'] = {'avg_nrm': avg_pb, 'best': best_pb}
     (out / 'summary.md').write_text('\n'.join(lines + diff_lines + sel) + '\n')
     (out / 'tables.json').write_text(json.dumps(tables, indent=1))
     print(f'wrote {out / "summary.md"}')

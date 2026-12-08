@@ -31,6 +31,9 @@ resampling by W. Every node of the run is scored:
           (the DDIM eta = 1 skip step; the first jump uses the main chain's eps(x_i), every later state one pass);
           readings lambda log p(c | x0c(x_s', j_s)) of the N endpoints (M N passes). M = 1 is the bridge with
           z = x0c(x_i), s' = floor(t / 2).
+  pb      ('all-pb<k>n<N>') N independent trajectories of k_t = min(k, t - floor(t / 2) - 1) base steps from x_i (the first
+          from the cached mu(x_i)) to x_s, s = t - k_t, then one bridge jump to l = floor(t / 2) anchored at
+          z = clip(x0_hat(x_s)): U ~ q(x_l | x_0 = z, x_s); readings lambda log p(c | x0c(U, j_l)) ((k_t + 1) N passes).
   ch      N one-step base children y = mu(x_i) + sigma_j e from the cached mu(x_i); readings lambda log p(c | x0c(y, j + 1))
           (N passes).
   temper  't' (F1): log H_i = beta_t log((1/n) sum_f exp(reading_f)), the untempered mean raised to the power of the
@@ -42,7 +45,7 @@ resampling by W. Every node of the run is scored:
 Verification variants (oan_check.py only), config '<cfg>@noscore' (the score range is empty: must equal base) and
 '<cfg>@perturb0' (run 0's score stream reseeded: the other runs must be unchanged).
 NFE counts every U-Net pass; the score passes of an event are 'nfe_score' (m - 1 + n per node for ode, N for ch, M N
-for mj).
+for mj, (k_t + 1) N for pb).
 """
 import math
 
@@ -73,9 +76,9 @@ def parse(cfg):
     if name.startswith('ch'):
         spec.update({'est': 'ch', 'N': int(name[2:])})
         return spec
-    if name.startswith('mj'):
-        M, N = name[2:].split('n')
-        spec.update({'est': 'mj', 'M': int(M), 'N': int(N)})
+    if name.startswith('mj') or name.startswith('pb'):
+        a, N = name[2:].split('n')
+        spec.update({'est': name[:2], 'M' if name.startswith('mj') else 'k': int(a), 'N': int(N)})
         return spec
     parts = name.split('-')
     nf = [p for p in parts[1:] if p.startswith('n')]
@@ -174,6 +177,8 @@ class OASampler(ORSampler):
         t = n - j
         if sp['est'] == 'mj':
             return self.multi_jump(g, owner, j)
+        if sp['est'] == 'pb':
+            return self.pilot_bridge(g, owner, j)
         m, s_t, F = settings(t, sp['half'], sp['n'])
         js = n - s_t
         x, eps = self.x[g], self.eps[g]
@@ -204,6 +209,21 @@ class OASampler(ORSampler):
             if v != js:
                 _, eps, _ = _Passes(self.m).mean(x, v)
         _, lr = self.m.eval(x, js, temper=False)
+        return lr.view(-1, N)
+
+    def pilot_bridge(self, g, owner, j):
+        sp, n, diff = self.spec, self.n, self.diff
+        t, N = n - j, sp['N']
+        jl = n - t // 2
+        k = min(sp['k'], jl - j - 1)
+        own = owner.repeat_interleave(N)
+        mu = self.mu[g].repeat_interleave(N, 0)
+        for i in range(j, j + k):
+            x = mu + diff.sigma(i) * self.per_run_randn(self.sco_gens, own)
+            mu, eps, _ = _Passes(self.m).mean(x, i + 1)
+        c_z, c_x, var = bridge_coef(diff.abar[j + k], diff.abar[jl])
+        u = c_z * diff.x0_hat(x, eps, j + k).clamp(-1, 1) + c_x * x + math.sqrt(var) * self.per_run_randn(self.sco_gens, own)
+        _, lr = self.m.eval(u, jl, temper=False)
         return lr.view(-1, N)
 
     def allscore_event(self, j, rows, ess_before):

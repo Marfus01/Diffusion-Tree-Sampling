@@ -15,7 +15,10 @@ readings log p(c | x0c(x^(f), j_s)), untempered.
 Output: oan_offline_c<c>.npz with seeds, ts, ss, ms, fwd and bridge [P, T, M, S, F], half [P, T, S, N_HALF],
 mj<M>_mid and mj<M>_end [P, T, S, N];
 oan_offline_c<c>.json with the replay checks (the job stops when the Tweedie or forward readings differ from odenoise.py).
-Usage: python oan_offline.py <L2 model args> --target c --odenoise <odenoise run> --out <dir>
+  pb      (--pb-only, written to oan_offline_pb_c<c>.npz as pb<k> [P, T, S, N] for (k, N) in PB) N trajectories of k base
+          steps to s = t - k, then one bridge jump to floor(t / 2) anchored at clip(x0_hat(x_s)); noise from generator
+          key + 1300 + 10 k + t
+Usage: python oan_offline.py <L2 model args> --target c --odenoise <odenoise run> --out <dir> [--pb-only]
 """
 import argparse
 import json
@@ -33,6 +36,21 @@ from oan import bridge_coef, settings
 MS = (1, 8)
 N_HALF = 23
 MJ = ((2, 12), (3, 8), (4, 6))
+PB = ((1, 11), (2, 7), (4, 4))
+
+
+def pilot_bridge(base, xj, mu0, j, jl, k, N, gen):
+    """[S, N] log p(c | x0c(U, jl)): N trajectories of k base steps from X[j] (cached mu0) to x_s, then one bridge jump
+    to jl anchored at clip(x0_hat(x_s)) (oan.OASampler.pilot_bridge; k + 1 passes per trajectory)."""
+    diff = base.diff
+    mu = mu0.repeat_interleave(N, 0)
+    for i in range(j, j + k):
+        x = mu + diff.sigma(i) * torch.randn(mu.shape, generator=gen, device=mu.device)
+        mu, eps, x0c = base.mean(x, i + 1)
+    c_z, c_x, var = bridge_coef(diff.abar[j + k], diff.abar[jl])
+    u = c_z * x0c + c_x * x + math.sqrt(var) * torch.randn(x.shape, generator=gen, device=x.device)
+    _, _, x0u = base.mean(u, jl)
+    return base.logp(x0u).view(-1, N)
 
 
 def multi_jump(base, xj, eps, j, js, M, N, gen):
@@ -64,6 +82,7 @@ def main():
     ap.add_argument('--odenoise', required=True)
     ap.add_argument('--batch', type=int, default=2048)
     ap.add_argument('--out', required=True)
+    ap.add_argument('--pb-only', action='store_true')
     args = ap.parse_args()
     use_tf32()
     dev = 'cuda'
@@ -83,6 +102,7 @@ def main():
     for M, N in MJ:
         for w in ('mid', 'end'):
             rec[f'mj{M}_{w}'] = np.full((len(seeds), len(ts), S, N), np.nan, dtype=np.float32)
+    pbr = {f'pb{k}': np.full((len(seeds), len(ts), S, N), np.nan, dtype=np.float32) for k, N in PB}
     info = {'ts': ts, 'ss': ss, 'ms': list(MS), 'replay_fwd_maxdiff': {}, 'replay_tweedie_maxdiff': {}, 'coef': {}}
     for pi, seed in enumerate(seeds):
         key = seed * 100_003 + 1_000 * c
@@ -93,6 +113,13 @@ def main():
             info['replay_tweedie_maxdiff'][f's{seed}_t{t}'] = d
             if d != 0.0:
                 raise RuntimeError(f'Tweedie replay differs from odenoise.py at seed {seed}, t={t}: {d}')
+            if args.pb_only:
+                for k, N in PB:
+                    assert n - t // 2 - j - 1 >= k
+                    gp = torch.Generator(dev).manual_seed(key + 1300 + 10 * k + t)
+                    pbr[f'pb{k}'][pi, ti] = pilot_bridge(base, xj, keep[j][1], j, n - t // 2, k, N, gp).cpu().numpy()
+                print(json.dumps({'class': c, 'seed': seed, 't': t, 'pb': True}), flush=True)
+                continue
             g = torch.Generator(dev).manual_seed(key + 600 + t)
             noise = torch.randn((S * F, diff.d), generator=g, device=dev)
             js_ = n - s
@@ -131,6 +158,10 @@ def main():
     info['passes'] = base.passes
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    if args.pb_only:
+        np.savez_compressed(out / f'oan_offline_pb_c{c}.npz', **pbr, seeds=np.array(seeds), ts=np.array(ts))
+        (out / f'oan_offline_pb_c{c}.json').write_text(json.dumps(info, indent=1))
+        return
     np.savez_compressed(out / f'oan_offline_c{c}.npz', **rec, seeds=np.array(seeds), ts=np.array(ts),
                         ss=np.array(ss), ms=np.array(MS))
     (out / f'oan_offline_c{c}.json').write_text(json.dumps(info, indent=1))

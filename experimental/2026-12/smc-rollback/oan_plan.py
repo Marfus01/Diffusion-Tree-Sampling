@@ -15,9 +15,11 @@ K = 64
 # multi-jump bridge config (all-mj<M>n<N>, the (M, N) of highest mean NRM in oan_offline_summary.py), from the
 # environment of the job that runs it; without OAN_MJ the plan has no multi-jump units
 MJ_CFG = os.environ.get('OAN_MJ')
+# pilot-then-bridge config (all-pb<k>n<N>, the k of highest mean NRM in oan_offline_summary.py), from OAN_PB
+PB_CFG = os.environ.get('OAN_PB')
 CLASSES = (1, 3)
 METHODS = tuple(c for c in ('base', 'kp2', 'resc0.5', 'all-fwd', 'all-bridge', 'all-ch23', 'all-fwd-m1', 'all-bridge-m1',
-                            'all-bridge-m1-half-n23', MJ_CFG, 'all-fwd-oldtemp') if c)
+                            'all-bridge-m1-half-n23', MJ_CFG, PB_CFG, 'all-fwd-oldtemp') if c)
 SEEDS = range(6)
 
 
