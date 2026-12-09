@@ -1,0 +1,28 @@
+{
+ "roles": {
+  "g7_B1_bridge": "bt-B1-oj-r0.5-e1",
+  "g7_B1_children": "bt-B1-ch",
+  "g7_B4_bridge": "bt-B4-oj-r0.5-e1",
+  "g7_B4_children": "bt-B4-ch",
+  "g7_B8_bridge": "bt-B8-oj-r0.5-e1",
+  "g7_B8_children": "bt-B8-ch",
+  "g7_B12_bridge": "bt-B12-oj-r0.6-e1",
+  "g7_B12_children": "bt-B12-ch",
+  "g7b_fixed_ode": "bt-B12-ode8-old-e1",
+  "g7c_alt": "bt-B12-ode2-r0.7-e1",
+  "g10_stop": "bt-B12-oj-r0.6-e1-stop"
+ },
+ "configs": [
+  "bt-B1-oj-r0.5-e1",
+  "bt-B1-ch",
+  "bt-B4-oj-r0.5-e1",
+  "bt-B4-ch",
+  "bt-B8-oj-r0.5-e1",
+  "bt-B8-ch",
+  "bt-B12-oj-r0.6-e1",
+  "bt-B12-ch",
+  "bt-B12-ode8-old-e1",
+  "bt-B12-ode2-r0.7-e1",
+  "bt-B12-oj-r0.6-e1-stop"
+ ]
+}
