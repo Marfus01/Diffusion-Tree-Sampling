@@ -71,6 +71,17 @@ def tv(p, q):
     return 0.5 * (p - q).abs().sum(-1)
 
 
+def stop_stats(lwn, la, rd, beta):
+    """(S [r], N_full [r], n_1) of the stopping rule: lwn [r, K] normalised log W, la [r, K] log a, rd [r, K, n]
+    readings; halves = the first floor(n / 2) and the remaining trajectories."""
+    n = rd.shape[-1]
+    n1 = n // 2
+    p_full = torch.softmax(la + beta * L.lme(rd), 1)
+    p1 = torch.softmax(la + beta * L.lme(rd[..., :n1]), 1)
+    p2 = torch.softmax(la + beta * L.lme(rd[..., n1:]), 1)
+    return tv(lwn.exp(), p_full), math.sqrt(n1 * (n - n1)) / n * tv(p1, p2), n1
+
+
 class BTSampler(OASampler):
     """R independent runs of K particles, one config spec (module docstring)."""
 
@@ -81,6 +92,8 @@ class BTSampler(OASampler):
             self.net = L.Net(model.diff, model.clf, model.target, model.batch, counter=model)
             self.enabled = [True] * R
             self.stop_at = [None] * R
+            self.probes = [0] * R
+            self.run_ev = [[] for _ in range(R)]
 
     def event(self, j, rows, ess_before):
         sp = self.spec
@@ -98,6 +111,8 @@ class BTSampler(OASampler):
                     self.ev_rows = None
 
     def plain_rows(self, j, rows, ess_before):
+        for q in rows.tolist():
+            self.run_ev[q].append((self.n - j, 0))
         self.plain(j, rows, ess_before)
         if self.spec['stop']:
             self.events[-1]['stopped'] = True
@@ -119,6 +134,8 @@ class BTSampler(OASampler):
         kern, n_t, fw, bw = L.effective(sp['cfg'], t)
         rds = []
         for i, q in enumerate(rows.tolist()):
+            self.probes[q] += 1
+            self.run_ev[q].append((t, 1))
             g = sel[i * K:(i + 1) * K]
             rds.append(L.readings(self.net, kern, n_t, self.x[g], self.eps[g], self.mu[g], j, self.noise_of(q)))
         rd = torch.stack(rds)                                         # [r, K, n_t] (Taylor: [r, K, 4])
@@ -141,12 +158,8 @@ class BTSampler(OASampler):
               'clf_moves': self.m.clf_calls - clf0, 'tv_sel': float(tv(p_b, p_w).mean()),
               'log_h_minus_psi': float((log_h - lr_s).mean())}
         if sp['stop']:
-            n1 = n_t // 2
+            S, Nf, n1 = stop_stats(lwn, la, rd, beta)
             assert n1 >= 1
-            lp1 = la + beta * L.lme(rd[..., :n1])
-            lp2 = la + beta * L.lme(rd[..., n1:])
-            S = tv(p_w, p_b)
-            Nf = math.sqrt(n1 * (n_t - n1)) / n_t * tv(torch.softmax(lp1, 1), torch.softmax(lp2, 1))
             trig = S <= KAPPA * Nf
             for i, q in enumerate(rows.tolist()):
                 if bool(trig[i]):
@@ -177,6 +190,8 @@ class BTSampler(OASampler):
         out = super().finish()
         if self.spec['kind'] == 'bt':
             out['stop_at'] = self.stop_at
+            out['probes'] = self.probes
+            out['run_events'] = self.run_ev
             out['bwd'] = self.net.bwd
         return out
 

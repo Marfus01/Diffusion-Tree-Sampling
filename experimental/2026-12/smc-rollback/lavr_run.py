@@ -192,7 +192,9 @@ class Runner:
                'n_fam_mean': nf, 'n_resample_mean': sum(out['n_resample']) / len(out['n_resample']),
                'metrics': met, 'metrics_rr': met_rr, 'moves': mod.summary(out['events']), 'events': out['events'],
                'ess_final_runs': out['ess'], 'n_fam_runs': {str(k): v for k, v in out['n_fam'].items()},
-               'n_resample_runs': out['n_resample'], 'stop_at': out.get('stop_at'), 'bwd_total': out.get('bwd', 0)}
+               'n_resample_runs': out['n_resample'], 'stop_at': out.get('stop_at'), 'probes_runs': out.get('probes'),
+               'run_events': out.get('run_events'),
+               'bwd_total': out.get('bwd', 0)}
         atomic_write(root / 'units' / f"{u['name']}.json", res, 'json')
         return res
 

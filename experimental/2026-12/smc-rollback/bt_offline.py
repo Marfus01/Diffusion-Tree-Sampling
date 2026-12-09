@@ -11,7 +11,9 @@ Node groups:
 Task file (JSON): {"configs": [config, ...]}, config = bt_lib config dict plus 'sets' (subset of cells, fine, events)
 and 'rep' (independent repetition index, default 0). Per node group the configs expand to kernels (bt_lib.effective);
 equal kernels (same kernel_key, rep included) are computed once with the largest n any config needs, and every config
-reads its own n_t as a prefix (trajectory-major noise, bt_lib.TrajNoise keyed by (set, group, kernel key)). Endpoints
+reads its own n_t as a prefix (trajectory-major noise, bt_lib.TrajNoise keyed by (set, group, bt_lib.noise_key): the
+jump-type kernels from one endpoint to one readout time share their draws, so the bridge, forward-noise and
+point-endpoint variants and the eta values are compared on common noise). Endpoints
 z^(m) are computed once per node group. The pass counter is checked against the per-node cost of every kernel.
 Output: <out>/bt_<tag>.npz with '<group>|<kernel key>' -> [128, n_max] float32 readings ([128, 4] float64 for Taylor),
 <out>/bt_<tag>.json with groups, kernels, n_max, replay checks, passes and seconds per kernel kind.
@@ -73,6 +75,7 @@ def per_node_cost(k, n, cached):
 
 def run_group(net, kernels, x, eps, mu, j, set_name, gkey, rec, timing, dev):
     z_cache = {}
+    nkeys = {key: L.noise_key(k, int(key.rsplit('r=', 1)[1])) for key, (k, _) in kernels.items()}
     order = sorted(kernels, key=lambda key: (kernels[key][0]['kind'] not in ('oj', 'fwd', 'ptraw', 'ptcor', 'tay'),
                                              key))
     for key in order:
@@ -81,7 +84,7 @@ def run_group(net, kernels, x, eps, mu, j, set_name, gkey, rec, timing, dev):
         f0, b0 = net.fwd, net.bwd
         torch.cuda.synchronize()
         t0 = time.time()
-        noise = L.TrajNoise(x.shape[0], x.shape[1], dev, 'bt', set_name, gkey, key)
+        noise = L.TrajNoise(x.shape[0], x.shape[1], dev, 'bt', set_name, gkey, nkeys[key])
         r = L.readings(net, k, n, x, eps, mu, j, noise, z_cache)
         torch.cuda.synchronize()
         dt = time.time() - t0

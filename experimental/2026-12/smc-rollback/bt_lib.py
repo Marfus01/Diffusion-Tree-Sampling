@@ -18,7 +18,10 @@ Allocations at budget B (extra U-Net passes per node per event), d_t = t - s, D_
   pb k      k_t = max{q in D_B: q <= min(k + 1, d_t)} - 1, n_t = B / (k_t + 1) trajectories of k_t base steps, then one
             jump to s anchored at that state's clipped x0 prediction ((k_t + 1) passes per trajectory)
   ch        one-step children y = mu(x_t) + sigma_t e, N = B, reading psi_{t-1}
-  J_t = 1 and k_t = 0 are the one-jump bridge from z_t (same kernel, same readings).
+  J_t = 1 and k_t = 0 are the one-jump bridge from z_t (same kernel, same readings). At eta = 1 a jump of one grid
+  step from a state's own clipped prediction is the base step, so a multi-jump path whose jumps before the last are
+  all one step long is the pilot path with k = J_t - 1 (same kernel); likewise the point-endpoint variants at u = 0 are
+  the eta = 1 bridge from the same endpoint.
 Jump kernel (DDIM-eta, eta shared by every jump; pilot base steps keep the base kernel): from x at time t_a with
 endpoint z to time t_b < t_a, var = eta^2 v(t_b, t_a), v(s, t) = (1 - abar_s)(1 - abar_t / abar_s) / (1 - abar_t),
   U = sqrt(abar_b) z + sqrt(1 - abar_b - var) eps^c(z) + sqrt(var) xi;
@@ -121,6 +124,9 @@ def effective(c, t):
         n = B // J
         if J > 1:
             assert var is None and J * n == B and J <= d
+            lengths = [a - b for a, b in zip(jump_times(t, s, J)[:-1], jump_times(t, s, J)[1:])]
+            if eta == 1.0 and all(v == 1 for v in lengths[:-1]):
+                return {'kind': 'pb', 'k': J - 1, 's': s, 'eta': eta}, n, B, 0
             return {'kind': 'mj', 'J': J, 's': s, 'eta': eta}, n, B, 0
         m_t = 1
     elif fam == 'pb':
@@ -138,7 +144,10 @@ def effective(c, t):
     if var == 'fwd':
         return {'kind': 'fwd', 'm': m_t, 's': s}, n, B, 0
     if var in ('ptraw', 'ptcor'):
-        return {'kind': var, 'm': m_t, 's': s, 'u': max(0, 2 * s - t)}, n, B, 0
+        u = max(0, 2 * s - t)
+        if u == 0:
+            return {'kind': 'oj', 'm': m_t, 's': s, 'eta': 1.0}, n, B, 0
+        return {'kind': var, 'm': m_t, 's': s, 'u': u}, n, B, 0
     if var in TAYLOR:
         return {'kind': 'tay', 'm': m_t, 's': s, 'eta': eta}, 1, m_t, 1
     raise ValueError(var)
@@ -148,6 +157,14 @@ def kernel_key(k, rep=0):
     keys = [k['kind']] + [f'{f}={k[f]:g}' if isinstance(k[f], float) else f'{f}={k[f]}'
                           for f in ('m', 'J', 'k', 's', 'u', 'eta') if f in k]
     return ';'.join(keys + [f'r={rep}'])
+
+
+def noise_key(k, rep=0):
+    """Key of the noise of kernel k: the jump-type kernels (oj at any eta, fwd, ptraw, ptcor) from one endpoint to one
+    readout time share their standard normal draws, so their comparisons are paired; other kernels use their own key."""
+    if k['kind'] in ('oj', 'fwd', 'ptraw', 'ptcor'):
+        return f"jump;m={k['m']};s={k['s']};r={rep}"
+    return kernel_key(k, rep)
 
 
 def check_all(extra=()):

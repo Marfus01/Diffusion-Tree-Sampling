@@ -13,7 +13,11 @@ exits non-zero when a check fails.
             configs at B = 4, 8, point endpoint at t in {2, 4}, s_rho at its lower bound 1, Taylor, children).
   prefix    readings of a kernel with n trajectories against the first n columns of the same kernel with more, on 16
             nodes (the offline reuse).
-  split     the stopping rule's halves for n_t = 3, 5, 12.
+  split     the stopping rule's statistics (btn.stop_stats) against bt_select.stop_stats for n_t = 3, 5, 12 (halves
+            1 + 2, 2 + 3, 6 + 6).
+  stop      <stop-cfg> with and without the stopping rule: runs never stopped agree bit for bit, a stopped run has the
+            unstopped run's scored events up to and including its stop and only plain events after it, and its probe
+            count equals those scored events.
 Usage: python bt_check.py <L2 model args> --out <dir> [--cfgs 'bt-B12-ode4-r0.5-e0.7 ...']
 """
 import argparse
@@ -74,6 +78,7 @@ def main():
     ap.add_argument('--clf-kind', default='edadaltocg')
     ap.add_argument('--preprocess', default='unit')
     ap.add_argument('--cfgs', default='bt-B12-ode4-r0.5-e0.7 bt-B4-mj4-x4-e1 bt-B12-pb1-r0.3-e1')
+    ap.add_argument('--stop-cfg', default='bt-B12-mj4-r0.5-e1')
     a = ap.parse_args()
     use_tf32()
     diff = TFGDiffusion(a.model, a.ckpt, a.tfg, a.steps, 'cuda')
@@ -169,7 +174,42 @@ def main():
     res['prefix_maxabs_logp'] = pre
     ok &= all(v < 1e-3 for v in pre.values())
 
-    res['split'] = {nt: [nt // 2, nt - nt // 2] for nt in (3, 5, 12)}
+    # stopping-rule statistics against the offline (numpy) implementation, n_t = 3, 5, 12
+    from bt_select import stop_stats as stop_np
+    from btn import stop_stats as stop_t
+    sg = torch.Generator().manual_seed(5)
+    spl = {}
+    for nt in (3, 5, 12):
+        rd = torch.randn((1, 64, nt), generator=sg, dtype=torch.float64) - 2
+        la = torch.randn((1, 64), generator=sg, dtype=torch.float64)
+        lwn = torch.log_softmax(la + 0.6 * rd[..., 0], 1)
+        S, N, n1 = stop_t(lwn, la, rd, 0.6)
+        Sn, Nn = stop_np(rd[0].numpy(), la[0].numpy(), 0.6, lwn[0].numpy(), list(range(nt // 2)))
+        spl[nt] = {'split': [n1, nt - n1], 'S': float(S[0]), 'N': float(N[0]),
+                   'maxdiff': max(abs(float(S[0]) - Sn), abs(float(N[0]) - Nn))}
+    res['split'] = spl
+    ok &= all(v['maxdiff'] < 1e-10 for v in spl.values()) and [v['split'] for v in spl.values()] == [[1, 2], [2, 3], [6, 6]]
+
+    # stopping rule in the sampler: runs never stopped equal the unstopped config bit for bit; stopped runs share the
+    # scored events up to the stop and have only plain events after it
+    u = plan.unit(1, 'das', 1, plan.K, a.stop_cfg, 0)
+    K, R = u['K'], u['R']
+    full, stp = run(diff, clf, u, a.stop_cfg), run(diff, clf, u, a.stop_cfg + '-stop')
+    rows = []
+    for q in range(R):
+        sa = stp['stop_at'][q]
+        if sa is None:
+            rows.append({'run': q, 'stopped': False, 'equal': all(same(per_run(full, q, K), per_run(stp, q, K)).values())})
+            continue
+        fe, se = full['run_events'][q], stp['run_events'][q]
+        k = next(i for i, (t, _) in enumerate(se) if t == sa)
+        rows.append({'run': q, 'stopped': True, 'stop_t': sa, 'prefix_equal': fe[:k + 1] == se[:k + 1],
+                     'plain_after': all(f == 0 for _, f in se[k + 1:]), 'probes': stp['probes'][q],
+                     'probes_ok': stp['probes'][q] == k + 1 == sum(f for _, f in se)})
+    res['stop_sampler'] = {'runs': rows, 'nfe_ratio_stop_over_full': stp['nfe'] / full['nfe'],
+                           'n_stopped': sum(r['stopped'] for r in rows)}
+    ok &= all(r.get('equal', True) and r.get('prefix_equal', True) and r.get('plain_after', True)
+              and r.get('probes_ok', True) for r in rows)
 
     # sampler stream checks
     res['streams'] = {}
