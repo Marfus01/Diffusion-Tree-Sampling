@@ -700,9 +700,49 @@ def stage3(a, R, C, E, out):
     print(json.dumps(res['frozen'], indent=1))
 
 
+def report(a, R, C, E, out):
+    """Extra tables of the results document: per budget the one-jump readout scan and the children with NRM,
+    Spearman, second moment and event NRM; the frozen configs and the alternative-family candidate with the same
+    statistics; offline passes and seconds per kernel kind."""
+    s1 = json.loads((out / 'stage1.json').read_text())
+    s2 = json.loads((out / 'stage2.json').read_text())
+    res = {'g1': {}, 'frozen': {}, 'timing': {}}
+
+    def row(c):
+        r = {k: float(C.mean12(c, k)[0]) for k in ('NRM', 'rho', 'lsm')}
+        r['event_NRM'] = float(E.agg(E.nrm(c))[0]) if c.get('var') not in L.TAYLOR else None
+        r['per_class_NRM'] = {cl: float(C.mean12(c, classes=(cl,))[0]) for cl in CLASSES}
+        return r
+    for B in L.BUDGETS:
+        res['g1'][f'B{B}'] = {r: row({'B': B, 'fam': 'oj', 'rule': r, 'eta': 1.0}) for r in L.RULES}
+        res['g1'][f'B{B}']['children'] = row({'B': B, 'fam': 'ch'})
+    for key, c in list(s2['star'].items()) + [('alt12', s2['alt12']), ('fixed_ode', {'B': 12, 'fam': 'ode', 'p': 8,
+                                                                                      'rule': 'old', 'eta': 1.0})]:
+        res['frozen'][key] = {'cfg': L.cfg_name(c)} | row(c)
+    for key in ('B4', 'B8', 'B12'):
+        c = s2['star'][key]
+        ch = {'B': c['B'], 'fam': 'ch'}
+        d = C.mean12(c) - C.mean12(ch)
+        res['frozen'][key]['vs_children_NRM'] = [float(d[0]), *ci(d)]
+    c, ch = s2['star']['B1'], {'B': 1, 'fam': 'ch'}
+    d = C.mean12(c) - C.mean12(ch)
+    res['frozen']['B1']['vs_children_NRM'] = [float(d[0]), *ci(d)]
+    tim = {}
+    for d in a.off.split(','):
+        for p in Path(d).glob('bt_*.json'):
+            info = json.loads(p.read_text())
+            for k, v in info['timing'].items():
+                t = tim.setdefault(k, {'seconds': 0.0, 'fwd': 0, 'bwd': 0})
+                for f in t:
+                    t[f] += v[f]
+    res['timing'] = tim
+    (out / 'report.json').write_text(json.dumps(res, indent=1))
+    print(json.dumps(res['frozen'], indent=1))
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('step', choices=('stage1', 'stage2', 'stage3'))
+    ap.add_argument('step', choices=('stage1', 'stage2', 'stage3', 'report'))
     ap.add_argument('--off', required=True)
     ap.add_argument('--budget-run', required=True)
     ap.add_argument('--smc-run', required=True)
@@ -716,7 +756,7 @@ def main():
     R = Readings(a.off.split(','))
     C = Cells(R, a.budget_run, a.boot, a.seed)
     E = Events(R, a.smc_run, a.event_boot, a.seed)
-    {'stage1': stage1, 'stage2': stage2, 'stage3': stage3}[a.step](a, R, C, E, out)
+    {'stage1': stage1, 'stage2': stage2, 'stage3': stage3, 'report': report}[a.step](a, R, C, E, out)
 
 
 if __name__ == '__main__':

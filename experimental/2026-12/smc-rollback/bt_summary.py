@@ -118,6 +118,8 @@ def seg_stats(U, m, c):
     acc = defaultdict(lambda: defaultdict(float))
     runs = 0
     for s in SEEDS:
+        if (m, c, s) not in U:
+            continue
         d = U[(m, c, s)]
         runs += d['unit']['R']
         for e in d['events']:
@@ -229,7 +231,19 @@ def main():
                 reps.append(Cs[idx].sum() / Cf[idx].sum())
             st_at = [v for s in SEEDS for v in U[(stop, c, s)]['stop_at']]
             probes = [sum(1 for e in U[(stop, c, s)]['events'] if e.get('score')) for s in SEEDS]
-            sr[c] = {'cost_ratio': float(Cs.sum() / Cf.sum()), 'ci': [float(v) for v in np.percentile(reps, [2.5, 97.5])],
+            agree, n_stop = 0, 0
+            for s in SEEDS:
+                us, uf = U[(stop, c, s)], U[(full, c, s)]
+                for q, sa in enumerate(us['stop_at']):
+                    if sa is None:
+                        continue
+                    n_stop += 1
+                    se, fe = us['run_events'][q], uf['run_events'][q]
+                    k = next(i for i, (t, _) in enumerate(se) if t == sa)
+                    agree += se[:k + 1] == fe[:k + 1] and all(f == 0 for _, f in se[k + 1:])
+            sr_prefix = {'stopped_runs': n_stop, 'prefix_and_plain_after_ok': agree}
+            sr[c] = {'cost_ratio': float(Cs.sum() / Cf.sum()), 'prefix_check': sr_prefix,
+                     'probes_runs': [v for s in SEEDS for v in U[(stop, c, s)]['probes_runs']], 'ci': [float(v) for v in np.percentile(reps, [2.5, 97.5])],
                      'never_stopped': float(np.mean([v is None for v in st_at])),
                      'stop_t': [v for v in st_at if v is not None],
                      'probe_run_events_per_run': float(np.sum([sum(e['runs'] for e in U[(stop, c, s)]['events']
