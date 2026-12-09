@@ -164,15 +164,23 @@ def main():
     # prefix against independent computation
     t = 21
     x, mu, eps = chain_states(diff, {t})[t]
-    pre = {}
+    pre, pre32 = {}, {}
     for name, nb, ns in (('B12-oj-r0.5-e1', 12, 4), ('B12-ode4-r0.5-e1', 9, 5), ('B12-mj2-r0.5-e0.7', 6, 2),
                          ('B12-pb1-r0.5-e1', 6, 2), ('B12-ch', 12, 4)):
         k, _, _, _ = L.effective(parse('bt-' + name)['cfg'], t)
         big = L.readings(net, k, nb, x, eps, mu, n - t, L.TrajNoise(16, x.shape[1], 'cuda', 'prefix', name))
         small = L.readings(net, k, ns, x, eps, mu, n - t, L.TrajNoise(16, x.shape[1], 'cuda', 'prefix', name))
         pre[name] = float((big[:, :ns] - small).abs().max())
-    res['prefix_maxabs_logp'] = pre
-    ok &= all(v < 1e-3 for v in pre.values())
+        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+        big = L.readings(net, k, nb, x, eps, mu, n - t, L.TrajNoise(16, x.shape[1], 'cuda', 'prefix', name))
+        small = L.readings(net, k, ns, x, eps, mu, n - t, L.TrajNoise(16, x.shape[1], 'cuda', 'prefix', name))
+        pre32[name] = float((big[:, :ns] - small).abs().max())
+        use_tf32()
+    # with TF32 the U-Net output depends on the batch size at the 1e-3 level; in full float32 the prefix of the larger
+    # computation must reproduce the smaller one up to float32 rounding
+    res['prefix_maxabs_logp_tf32'] = pre
+    res['prefix_maxabs_logp_fp32'] = pre32
+    ok &= all(v < 1e-3 for v in pre32.values())
 
     # stopping-rule statistics against the offline (numpy) implementation, n_t = 3, 5, 12
     from bt_select import stop_stats as stop_np
@@ -225,6 +233,12 @@ def main():
         r1.update({'perturb_others_equal': all(all(e.values()) for e in eq[1:]), 'perturb_run0_differs':
                    not all(eq[0].values()), 'score_run_events': sum(e['runs'] for e in ref['events'] if e.get('score')),
                    'nfe_ratio': ref['nfe'] / (R * K * n)})
+        r1['noscore_unequal'] = {q: [k for k, v in e.items() if not v] for q, e in
+                                 enumerate([same(per_run(base, q, K), per_run(nos, q, K)) for q in range(R)])
+                                 if not all(e.values())}
+        r1['perturb_unequal'] = {q: [k for k, v in e.items() if not v] for q, e in enumerate(eq) if q and not all(e.values())}
+        rep = run(diff, clf, u, cfg)
+        r1['repeat_equal'] = all(all(same(per_run(ref, q, K), per_run(rep, q, K)).values()) for q in range(R))
         res['streams'][cfg] = r1
         ok &= r1['noscore_equal'] and r1['perturb_others_equal'] and r1['perturb_run0_differs']
     res['ok'] = bool(ok)
