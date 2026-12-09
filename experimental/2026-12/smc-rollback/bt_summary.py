@@ -47,6 +47,23 @@ def metric(d, key):
             'bwd': d.get('bwd_total', 0) / C0, 't_sample': d['seconds_sample']}[key]
 
 
+def fig_label(m):
+    """Descriptive ASCII label of a config name for the figure."""
+    n = m.replace('bt-', '')
+    stop = n.endswith('-stop')
+    parts = n.replace('-stop', '').split('-')
+    B = parts[0][1:]
+    if parts[1] == 'ch':
+        return f'children N={B}'
+    est, rule = parts[1], parts[2]
+    rule = {'old': 'old rule'}.get(rule, rule.replace('r', 'rho ').replace('a', 's0=').replace('x', 'x='))
+    fam = est.rstrip('0123456789')
+    p = est[len(fam):]
+    name = {'oj': f'one-jump n={B}', 'ode': f'ODE ({p},{int(B) + 1 - int(p) if p else 0})',
+            'mj': f'multi-jump J={p}', 'pb': f'pilot k={p}'}[fam]
+    return f'{name}, {rule}' + (' + stop' if stop else '')
+
+
 def load(root):
     out = {}
     for p in Path(root, 'units').glob('*.json'):
@@ -263,7 +280,7 @@ def main():
                 ax.plot(xs, ys, 'k-o', label='FK + DAS / particles')
                 for m in methods:
                     ax.plot(res['cells'][m][c]['x'][0], res['cells'][m][c][key][0], 'o', ms=5)
-                    ax.annotate(m.replace('bt-', ''), (res['cells'][m][c]['x'][0], res['cells'][m][c][key][0]),
+                    ax.annotate(fig_label(m), (res['cells'][m][c]['x'][0], res['cells'][m][c][key][0]),
                                 fontsize=6)
                 ax.set_xscale('log')
                 ax.set_xlabel('mean total NFE / (50 K)')
