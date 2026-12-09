@@ -9,7 +9,8 @@ Per unit: units/<unit>.json (metrics, re-resampled metrics, NFE, diagnostics), e
 Re-resampling (wave1_reresample.py): each run's K draws are drawn again uniformly, REPS replicates, mean metrics.
 --plan names the unit-plan module (units, deps, K_run, seed_key, GROUPS, N_STEPS, select_stage2/3, optional smoke);
 default lavr_plan. Samplers and config names from orr.py (rr and lavr configs included, base and kp unchanged), or from
-oan.py (per-run streams for every config) when the plan sets SAMPLER = 'oan'.
+oan.py (per-run streams for every config) when the plan sets SAMPLER = 'oan', or from btn.py (bridge scores at every
+ESS event, oan.py's streams) when it sets SAMPLER = 'btn'.
 A plan with STAGED = False has a fixed unit list and no stage selections.
 Usage: python lavr_run.py --root <run dir> [--plan lavr_plan] [--only smoke] <L2 model args>
        --data-path <torchvision root> --pool-run <S1-run root> [--stop-after 9.5]
@@ -25,6 +26,7 @@ from pathlib import Path
 
 import torch
 
+import btn
 import lavr_plan as plan
 import oan
 import orr
@@ -153,10 +155,10 @@ class Runner:
     def run_unit(self, u, root, units):
         a = self.args
         K_run, align = plan.K_run(u, units, root)
-        mod = oan if getattr(plan, 'SAMPLER', 'orr') == 'oan' else orr
+        mod = {'oan': oan, 'btn': btn}.get(getattr(plan, 'SAMPLER', 'orr'), orr)
         spec = mod.parse(u['cfg'])
         model = Model(self.diff, self.clf, u['cls'], a.lam, das_beta(self.diff.n_steps, plan.GROUPS[u['group']]))
-        sampler = oan.OASampler if mod is oan else orr.ORSampler
+        sampler = {oan: oan.OASampler, btn: btn.BTSampler}.get(mod, orr.ORSampler)
         smp = sampler(model, spec, u['R'], K_run, plan.seed_key(u), u['K'], pilot_bf16=a.pilot_bf16)
         torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()
@@ -189,7 +191,8 @@ class Runner:
                'ess_final_frac_mean': sum(out['ess']) / len(out['ess']) / K_run,
                'n_fam_mean': nf, 'n_resample_mean': sum(out['n_resample']) / len(out['n_resample']),
                'metrics': met, 'metrics_rr': met_rr, 'moves': mod.summary(out['events']), 'events': out['events'],
-               'ess_final_runs': out['ess'], 'n_fam_runs': {str(k): v for k, v in out['n_fam'].items()}}
+               'ess_final_runs': out['ess'], 'n_fam_runs': {str(k): v for k, v in out['n_fam'].items()},
+               'n_resample_runs': out['n_resample'], 'stop_at': out.get('stop_at'), 'bwd_total': out.get('bwd', 0)}
         atomic_write(root / 'units' / f"{u['name']}.json", res, 'json')
         return res
 
